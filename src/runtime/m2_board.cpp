@@ -195,14 +195,18 @@ void M2Board::irq_update() {
 void M2Board::vblank_start() {
     // 60 Hz mode or an even frame: the geometrizer starts a new frame
     if ((videocontrol_ & 1) == 0 || (frame_ & 1) == 0) {
+        // A frame the frontend does not draw (skip_next_draw) needs no polygons, unless, in 30 Hz mode (no
+        // parse next frame), the next frame is drawn with them.
+        bool skip = skip_draw_ && ((videocontrol_ & 1) == 0 || skip_following_);
 #ifdef M2_DC_SPEED
         // Draw mode: this frame's polygons are shown if it is drawn, or, in
         // 30 Hz mode (no parse next frame), if the next one is.
         if (frame_skip_) {
             const uint64_t n = uint64_t(frame_skip_ + 1);
-            geo_->skip_objects = frame_ % n != 0 && ((videocontrol_ & 1) == 0 || (frame_ + 1) % n != 0);
+            skip = skip || (frame_ % n != 0 && ((videocontrol_ & 1) == 0 || (frame_ + 1) % n != 0));
         }
 #endif
+        geo_->skip_objects = skip;
         geo_->zclip_w(zclip_);
         geo_->parse(tgp_.geo_read_start());
         video_->frame_start();
@@ -233,7 +237,7 @@ void M2Board::set_wide_margin(int pixels) {
 void M2Board::vblank_end() {
     // Draw mode, or a frame a frontend skips: keep the last picture.
     if (skip_draw_ || (frame_skip_ && frame_ % uint64_t(frame_skip_ + 1) != 0)) {
-        skip_draw_ = false;
+        skip_draw_ = skip_following_ = false;
         ++frame_;
         return;
     }

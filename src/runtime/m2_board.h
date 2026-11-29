@@ -114,8 +114,13 @@ public:
 #endif
     // The next frame runs as usual but draws nothing (no screen update: the last picture stays), once. For a
     // frontend catching up after a slow frame: the game, and its music, keep their pace; only pictures that
-    // would never be shown are skipped.
-    void skip_next_draw() { skip_draw_ = true; }
+    // would never be shown are skipped. Nor does the geometrizer make that frame's polygons (Geo::skip_objects),
+    // unless the game is in 30 Hz mode and the frame after is drawn with them: following_skipped says the
+    // frontend will skip that one too.
+    void skip_next_draw(bool following_skipped = false) {
+        skip_draw_ = true;
+        skip_following_ = following_skipped;
+    }
     IoBoard &io() { return io_; }
     TgpBoard &tgp() { return tgp_; }
     // Bytes sent to the sound board since the last take.
@@ -185,7 +190,7 @@ private:
     std::unique_ptr<CommBoard> comm_board_; // link play only
     Cpu *cpu_ = nullptr;
     int frame_skip_ = 0;
-    bool skip_draw_ = false;
+    bool skip_draw_ = false, skip_following_ = false;
     uint64_t tex_generation_ = 0; // texture RAM writes so far
     Lockstep *ls_ = nullptr;
 

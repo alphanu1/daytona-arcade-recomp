@@ -1,5 +1,18 @@
 # Handoff
 
+## Xbox 360: undrawn frames skip the geometrizer's polygons (2026-11-29)
+
+A console race log (RENDERER: GPU) had the main thread full: per second about
+373 ms i960+TGP, 231 ms geometry, 216 ms CPU tile layers, 76 ms GPU frame
+build, 60 ms layer uploads; 53 of 57.5 game frames, 18 shown. The frames the
+frontend runs without drawing (`M2Board::skip_next_draw`, catching up) now
+also set `Geo::skip_objects`, the Dreamcast's draw-mode switch, now in every
+build: object data isn't parsed, every other geometrizer command runs. In
+30 Hz mode a frame's polygons are also the next frame's, so the frontend says
+whether that one is skipped too. Same final screen hash at frames 2999 and
+6002 of race_basic.txt with 1 or 2 of every 2 or 3 frames undrawn. Next: the
+tile layers on the GPU (the Vita's path), the biggest remaining cost.
+
 ## Xbox 360: sky and HUD in GPU mode; music pace under frame drops (2026-11-29)
 
 First console run of RENDERER: GPU: 45-55 fps, no clouds, and the attract

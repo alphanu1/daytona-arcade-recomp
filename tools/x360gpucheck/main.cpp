@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
         unsigned checked = 0;
         for (uint64_t f = 0; f < frames; ++f) {
             if (skip_draws && f % uint64_t(skip_draws + 1) != uint64_t(skip_draws) && f + 1 < frames)
-                game.board().skip_next_draw();
+                game.board().skip_next_draw(f % uint64_t(skip_draws + 1) + 1 != uint64_t(skip_draws));
             game.run_frame(script.at(game.board().frame()));
             const rt::Video &video = game.board().video();
             if (f < from || (f - from) % every) {
