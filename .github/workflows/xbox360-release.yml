@@ -110,9 +110,16 @@ jobs:
           PY
       - name: Recompile each set on the PC (its tools, ROM cache and host code)
         run: |
-          [ -f roms/daytona93.zip ] && python3 scripts/recompile.py --set daytona93 --build-dir build
-          [ -f roms/daytona.zip ] && python3 scripts/recompile.py --set daytona --build-dir build-daytona
-          true
+          # Configured first, as setup.py would: recompile.py reconfigures without a build type or generator and
+          # keeps the cached ones. Release: unoptimized, SoftFloat's inline helpers are left undefined at link
+          # time. Ninja: recompile.py builds with --parallel and no count, which is make -j with no limit and
+          # runs out of memory on the generated code; Ninja's default is the core count.
+          recompile() {
+            cmake -S . -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DM2_ROMSET="$1"
+            python3 scripts/recompile.py --set "$1" --build-dir "$2"
+          }
+          if [ -f roms/daytona93.zip ]; then recompile daytona93 build; fi
+          if [ -f roms/daytona.zip ]; then recompile daytona build-daytona; fi
       - name: xsdk and its toolchain
         run: python3 scripts/setup_xsdk.py --jobs 4
       - name: Build and package the .xex of each set
