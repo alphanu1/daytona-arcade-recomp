@@ -10,6 +10,7 @@
 // THIRD_PARTY.md.
 
 #include "runtime/m2_board.h"
+#include "runtime/byte_order.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -438,11 +439,11 @@ uint32_t M2Board::fetch(uint32_t addr) {
     uint32_t v;
 #ifdef M2_DC_MEMORY
     if (p.kind == Rom) {
-        std::memcpy(&v, M2_AL(rom_page(p) + (addr & 0xffc), 4), 4);
+        v = load_le32(M2_AL(rom_page(p) + (addr & 0xffc), 4));
         return v;
     }
 #endif
-    std::memcpy(&v, M2_AL(p.base + (addr & 0xffc), 4), 4);
+    v = load_le32(M2_AL(p.base + (addr & 0xffc), 4));
     return v;
 }
 
@@ -503,7 +504,7 @@ uint16_t M2Board::read_word(uint32_t addr) {
 #ifdef M2_FAST_BUS
     if ((addr >> kPageBits) == fast_read_page_) {
         uint16_t v;
-        std::memcpy(&v, M2_AL(fast_read_base_ + (addr & 0xfff), 2), 2);
+        v = load_le16(M2_AL(fast_read_base_ + (addr & 0xfff), 2));
         return v;
     }
 #endif
@@ -512,7 +513,7 @@ uint16_t M2Board::read_word(uint32_t addr) {
 #ifdef M2_DC_MEMORY
     if (p.kind == Rom) {
         uint16_t v;
-        std::memcpy(&v, M2_AL(rom_page(p) + (addr & 0xfff), 2), 2);
+        v = load_le16(M2_AL(rom_page(p) + (addr & 0xfff), 2));
         return v;
     }
 #endif
@@ -524,7 +525,7 @@ uint16_t M2Board::read_word(uint32_t addr) {
     case Rom: case Ram: case Tex: {
 #endif
         uint16_t v;
-        std::memcpy(&v, M2_AL(p.base + (addr & 0xfff), 2), 2);
+        v = load_le16(M2_AL(p.base + (addr & 0xfff), 2));
         return v;
     }
     case Dev: return uint16_t(dev_read(addr & ~3u, 0xffffu << sh) >> sh);
@@ -547,7 +548,7 @@ uint32_t M2Board::read_dword(uint32_t addr) {
 #ifdef M2_FAST_BUS
     if ((addr >> kPageBits) == fast_read_page_) {
         uint32_t v;
-        std::memcpy(&v, M2_AL(fast_read_base_ + (addr & 0xfff), 4), 4);
+        v = load_le32(M2_AL(fast_read_base_ + (addr & 0xfff), 4));
         return v;
     }
 #endif
@@ -555,7 +556,7 @@ uint32_t M2Board::read_dword(uint32_t addr) {
 #ifdef M2_DC_MEMORY
     if (p.kind == Rom) {
         uint32_t v;
-        std::memcpy(&v, M2_AL(rom_page(p) + (addr & 0xfff), 4), 4);
+        v = load_le32(M2_AL(rom_page(p) + (addr & 0xfff), 4));
         return v;
     }
 #endif
@@ -567,7 +568,7 @@ uint32_t M2Board::read_dword(uint32_t addr) {
     case Rom: case Ram: case Tex: {
 #endif
         uint32_t v;
-        std::memcpy(&v, M2_AL(p.base + (addr & 0xfff), 4), 4);
+        v = load_le32(M2_AL(p.base + (addr & 0xfff), 4));
         return v;
     }
     case Dev: return dev_read(addr, 0xffffffffu);
@@ -605,7 +606,7 @@ void M2Board::write_word(uint32_t addr, uint16_t data) {
     addr &= ~1u;
 #ifdef M2_FAST_BUS
     if ((addr >> kPageBits) == fast_write_page_) {
-        std::memcpy(M2_AL(fast_write_base_ + (addr & 0xfff), 2), &data, 2);
+        store_le16(M2_AL(fast_write_base_ + (addr & 0xfff), 2), data);
         return;
     }
 #endif
@@ -616,8 +617,8 @@ void M2Board::write_word(uint32_t addr, uint16_t data) {
 #ifdef M2_FAST_BUS
         fast_write(addr, p);
 #endif
-        uint16_t old; std::memcpy(&old, M2_AL(p.base + (addr & 0xfff), 2), 2);
-        std::memcpy(M2_AL(p.base + (addr & 0xfff), 2), &data, 2);
+        const uint16_t old = load_le16(M2_AL(p.base + (addr & 0xfff), 2));
+        store_le16(M2_AL(p.base + (addr & 0xfff), 2), data);
         if (old != data) ram_written(addr & ~3u, uint32_t(data) << sh, 0xffffu << sh);
         return;
     }
@@ -640,7 +641,7 @@ void M2Board::write_dword(uint32_t addr, uint32_t data) {
 #endif
 #ifdef M2_FAST_BUS
     if ((addr >> kPageBits) == fast_write_page_) {
-        std::memcpy(M2_AL(fast_write_base_ + (addr & 0xfff), 4), &data, 4);
+        store_le32(M2_AL(fast_write_base_ + (addr & 0xfff), 4), data);
         return;
     }
 #endif
@@ -650,8 +651,8 @@ void M2Board::write_dword(uint32_t addr, uint32_t data) {
 #ifdef M2_FAST_BUS
         fast_write(addr, p);
 #endif
-        uint32_t old; std::memcpy(&old, M2_AL(p.base + (addr & 0xfff), 4), 4);
-        std::memcpy(M2_AL(p.base + (addr & 0xfff), 4), &data, 4);
+        const uint32_t old = load_le32(M2_AL(p.base + (addr & 0xfff), 4));
+        store_le32(M2_AL(p.base + (addr & 0xfff), 4), data);
         if (old != data) ram_written(addr, data, 0xffffffffu);
         return;
     }

@@ -1,4 +1,5 @@
 #include "runtime/m2_replay_bus.h"
+#include "runtime/byte_order.h"
 
 #include <cinttypes>
 #include <cstdio>
@@ -259,8 +260,8 @@ uint32_t M2ReplayBus::peek(uint32_t addr) {
     addr &= ~3u;
     const Page &p = page(addr);
     uint32_t v;
-    if (p.kind == Rom || p.kind == Ram || p.kind == Tex) std::memcpy(&v, p.base + (addr & 0xfff), 4);
-    else if (p.kind == Unmapped) std::memcpy(&v, sparse(addr), 4);
+    if (p.kind == Rom || p.kind == Ram || p.kind == Tex) v = load_le32(p.base + (addr & 0xfff));
+    else if (p.kind == Unmapped) v = load_le32(sparse(addr));
     else throw Divergence("peek at device address " + hex(addr));
     return v;
 }
@@ -269,7 +270,7 @@ uint32_t M2ReplayBus::fetch(uint32_t addr) {
     const Page &p = page(addr);
     if (p.kind != Rom && p.kind != Ram) throw Divergence("instruction fetch from non-memory " + hex(addr));
     uint32_t v;
-    std::memcpy(&v, p.base + (addr & 0xffc), 4);
+    v = load_le32(p.base + (addr & 0xffc));
     return v;
 }
 
@@ -294,13 +295,13 @@ uint16_t M2ReplayBus::read_word(uint32_t addr) {
     case Ram:
     case Tex: {
         uint16_t v;
-        std::memcpy(&v, p.base + (addr & 0xfff), 2);
+        v = load_le16(p.base + (addr & 0xfff));
         return v;
     }
     case Device: return uint16_t(device_read(addr & ~3u, 0xffffu << sh) >> sh);
     default: {
         uint16_t v;
-        std::memcpy(&v, sparse(addr), 2);
+        v = load_le16(sparse(addr));
         return v;
     }
     }
@@ -314,13 +315,13 @@ uint32_t M2ReplayBus::read_dword(uint32_t addr) {
     case Ram:
     case Tex: {
         uint32_t v;
-        std::memcpy(&v, p.base + (addr & 0xfff), 4);
+        v = load_le32(p.base + (addr & 0xfff));
         return v;
     }
     case Device: return device_read(addr, 0xffffffffu);
     default: {
         uint32_t v;
-        std::memcpy(&v, sparse(addr), 4);
+        v = load_le32(sparse(addr));
         return v;
     }
     }
@@ -352,7 +353,7 @@ void M2ReplayBus::write_word(uint32_t addr, uint16_t data) {
     switch (p.kind) {
     case Rom: return;
     case Ram:
-        std::memcpy(p.base + (addr & 0xfff), &data, 2);
+        store_le16(p.base + (addr & 0xfff), data);
         if (p.hooked && on_write) on_write(addr & ~3u, uint32_t(data) << sh, 0xffffu << sh);
         return;
     case Tex: tex_write(p, addr, uint32_t(data) << ((addr & 2) * 8)); return;
@@ -360,7 +361,7 @@ void M2ReplayBus::write_word(uint32_t addr, uint16_t data) {
         if (write_tapped(addr)) { device_write(addr & ~3u, uint32_t(data) << sh, 0xffffu << sh); return; }
         [[fallthrough]];
     default:
-        std::memcpy(sparse(addr), &data, 2);
+        store_le16(sparse(addr), data);
         if (p.hooked && on_write) on_write(addr & ~3u, uint32_t(data) << sh, 0xffffu << sh);
     }
 }
@@ -371,7 +372,7 @@ void M2ReplayBus::write_dword(uint32_t addr, uint32_t data) {
     switch (p.kind) {
     case Rom: return;
     case Ram:
-        std::memcpy(p.base + (addr & 0xfff), &data, 4);
+        store_le32(p.base + (addr & 0xfff), data);
         if (p.hooked && on_write) on_write(addr, data, 0xffffffffu);
         return;
     case Tex: tex_write(p, addr, data); return;
@@ -379,7 +380,7 @@ void M2ReplayBus::write_dword(uint32_t addr, uint32_t data) {
         if (write_tapped(addr)) { device_write(addr, data, 0xffffffffu); return; }
         [[fallthrough]];
     default:
-        std::memcpy(sparse(addr), &data, 4);
+        store_le32(sparse(addr), data);
         if (p.hooked && on_write) on_write(addr, data, 0xffffffffu);
     }
 }

@@ -11,6 +11,7 @@
 // is statically recompiled. See THIRD_PARTY.md.
 
 #include "runtime/cpu.h"
+#include "runtime/byte_order.h"
 
 #include <cstdarg>
 #include <cstring>
@@ -243,6 +244,24 @@ static inline void copy_frame(uint32_t *d, const uint32_t *s)
 	d[0] = a0, d[1] = a1, d[2] = a2, d[3] = a3, d[4] = a4, d[5] = a5, d[6] = a6, d[7] = a7;
 	d[8] = a8, d[9] = a9, d[10] = a10, d[11] = a11, d[12] = a12, d[13] = a13, d[14] = a14, d[15] = a15;
 }
+// A frame to and from work RAM, which holds little-endian words: the same
+// copy on a little-endian host, each word swapped on a big-endian one.
+static inline void store_frame(uint8_t *ram, const uint32_t *s)
+{
+#if M2_BIG_ENDIAN
+	for (int i = 0; i < 16; i++) rt::store_le32(ram + 4 * i, s[i]);
+#else
+	copy_frame(reinterpret_cast<uint32_t *>(ram), s);
+#endif
+}
+static inline void load_frame(uint32_t *d, const uint8_t *ram)
+{
+#if M2_BIG_ENDIAN
+	for (int i = 0; i < 16; i++) d[i] = rt::load_le32(ram + 4 * i);
+#else
+	copy_frame(d, reinterpret_cast<const uint32_t *>(ram));
+#endif
+}
 #endif
 
 void Cpu::do_call(uint32_t adr, int type, uint32_t stack)
@@ -265,7 +284,7 @@ void Cpu::do_call(uint32_t adr, int type, uint32_t stack)
 		FP = m_r[I960_FP] & ~0x3f;
 #ifdef M2_FAST_CPU
 		if (work_ram && (FP >> 20) == 0x005) // work RAM (nothing watches its writes): one copy, not 16 bus calls
-			copy_frame(reinterpret_cast<uint32_t *>(M2_AL(work_ram + (FP & 0xfffff), 64)), m_r);
+			store_frame(M2_AL(work_ram + (FP & 0xfffff), 64), m_r);
 		else
 #endif
 		for (i = 0; i < 16; i++) {
@@ -313,7 +332,7 @@ void Cpu::do_ret_0()
 		int i;
 #ifdef M2_FAST_CPU
 		if (work_ram && (m_r[I960_FP] >> 20) == 0x005) // (as do_call's spill: one copy)
-			copy_frame(m_r, reinterpret_cast<const uint32_t *>(M2_AL(work_ram + (m_r[I960_FP] & 0xfffff), 64)));
+			load_frame(m_r, M2_AL(work_ram + (m_r[I960_FP] & 0xfffff), 64));
 		else
 #endif
 		for(i=0; i<0x10; i++)

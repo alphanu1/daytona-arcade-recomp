@@ -382,6 +382,8 @@ One CMake project, C++20, SDL3 for window, input, haptics, audio and GPU, so pla
 
 The generated code is plain portable C++20 (no host assembly, no JIT), so the same output compiles for every row above.
 
+**Byte order.** Every platform above is little-endian; the Xbox 360 (PowerPC, `platform/xbox360`) is big-endian. Guest memory stays the little-endian bytes MAME and the i960 see, and the runtime reads and writes its 16- and 32-bit words through `src/runtime/byte_order.h` (a plain `memcpy` on little-endian hosts, the same code as before; a byte-reversed load or store on big-endian ones). Word arrays the runtime builds from ROM bytes (TGP tables, polygon and texture ROM) are converted once at load. SoftFloat is built in its big-endian configuration there (no `LITTLEENDIAN`). Established by `tests/test_endian_parity.cpp`, which hashes bus traffic, register-frame spills, ROM word decoding and CPU-rendered frames from a fixed random sequence and must print the same line on x86 and on big-endian PowerPC under qemu; before the change the big-endian run failed 352,595 of its checks. Until then the runtime had silently assumed a little-endian host.
+
 **ROM handling**
 
 - The importer accepts a MAME-format `daytona.zip` (or parent/clone set), checks every file against a CRC/SHA1 manifest, and refuses unknown revisions with a clear message.

@@ -1,0 +1,528 @@
+// Xbox 360 frontend (xsdk): the shared board runtime and the recompiled game,
+// the CPU renderer's screen through the GPU (video_xenos.c), controller 1
+// through XamInputGetState, sound through xsdk's audio driver. Modelled on
+// the Vita's CPU-renderer frontend (platform/vita/main.cpp).
+//
+// Threads, one hardware thread each (xsdk places a new thread on its
+// creator's, so each moves itself; xsdk docs/GUIDE.md, "Threads and where
+// they run"):
+//   0  main: the i960 and TGP code, the CPU renderer, the GPU, the menu
+//   2  sound: the sound board's 68000 code and chips, a frame behind the main
+//      board (GameLoop::SoundPacket), on another core
+//   4  audio: resampling to 48 kHz, feeding the kernel's driver, which calls
+//      back on hardware thread 4 too
+//
+// Files are beside the .xex, on game: (the folder it was started from):
+//   daytona93.zip (or roms/daytona93.zip)  the ROM set, as MAME names it
+//   save/<set>/                              the settings EEPROM, backup RAM, frontend settings
+//   dashboard.txt                            optional: the .xex Quit goes to, e.g. usb:\Aurora\Aurora.xex
+#include "audio_mixer.h"
+#include "pad_controls.h"
+#include "video_xenos.h"
+#include "controls.h" // platform/vita: its FrameClock paces the board to real time
+
+#include "runtime/game_loop.h"
+#include "runtime/rom_import.h"
+
+#include "xsdk/audio.h"
+#include "xsdk/kernel.h"
+#include "xsdk/log.h"
+#include "xsdk/thread.h"
+#include "xsdk/xam.h"
+
+#include <sys/stat.h>
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#ifndef M2_ROMSET
+#error "M2_ROMSET must name the ROM set the game code was generated from"
+#endif
+
+namespace {
+
+constexpr const char *kSet = M2_ROMSET;
+constexpr uint32_t kMainThread = 0, kSoundThread = 2, kAudioThread = 4;
+constexpr uint32_t kWhite = 0xFFEBEBEB, kGold = 0xFFFFC846, kGrey = 0xFF9A9AA0, kBlack = 0xFF000000;
+constexpr uint32_t kMenuBackground = 0xFF10121A;
+
+uint64_t now_us() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return uint64_t(t.tv_sec) * 1000000u + uint64_t(t.tv_nsec) / 1000u;
+}
+
+std::string save_dir() { return std::string("game:/save/") + kSet; }
+
+bool exists(const std::string &path) {
+    struct stat st{};
+    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string find_rom() {
+    for (const std::string &path : {std::string("game:/") + kSet + ".zip", std::string("game:/roms/") + kSet + ".zip"})
+        if (exists(path)) return path;
+    return {};
+}
+
+bool load_bytes(const std::string &path, uint8_t *data, size_t size) {
+    std::FILE *file = std::fopen(path.c_str(), "rb");
+    if (!file) return false;
+    std::vector<uint8_t> buffer(size);
+    const bool ok = std::fread(buffer.data(), 1, size, file) == size && std::fgetc(file) == EOF;
+    std::fclose(file);
+    if (ok) std::copy(buffer.begin(), buffer.end(), data);
+    return ok;
+}
+
+// Written beside, then moved over the old file, which is kept as .bak until then: Xbox Home ends the title
+// without warning (xsdk docs/GUIDE.md, "A title's life"), and a file being written is lost with it. An open
+// file can't be renamed or removed (xsdk docs/PITFALLS.md), so each is closed first.
+bool save_bytes(const std::string &path, const uint8_t *data, size_t size) {
+    const std::string temporary = path + ".tmp", backup = path + ".bak";
+    std::FILE *file = std::fopen(temporary.c_str(), "wb");
+    if (!file) return false;
+    bool ok = std::fwrite(data, 1, size, file) == size;
+    ok = std::fflush(file) == 0 && ok;
+    ok = std::fclose(file) == 0 && ok;
+    if (!ok) return false;
+    const bool had_old = exists(path);
+    if (had_old) {
+        std::remove(backup.c_str());
+        if (std::rename(path.c_str(), backup.c_str()) != 0) return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) == 0) return true;
+    if (had_old) std::rename(backup.c_str(), path.c_str());
+    return false;
+}
+
+template <class C> void load_saved(const std::string &name, C &data) {
+    const std::string path = save_dir() + "/" + name;
+    if (!load_bytes(path, data.data(), data.size())) load_bytes(path + ".bak", data.data(), data.size());
+}
+
+// The frontend's own settings: one byte each, in this order, in save/<set>/xbox360.bin.
+struct Settings {
+    uint8_t muted = 0, sharp = 0, invert = 0, deadzone = 15; // deadzone in percent
+    uint8_t volume = 100;                                     // percent
+};
+static_assert(sizeof(Settings) == 5);
+
+x360::Pad read_pad(bool &connected) {
+    INPUT_STATE state{};
+    x360::Pad pad;
+    connected = XamInputGetState(0, 0, &state) == ERROR_SUCCESS;
+    if (!connected) return pad;
+    pad.buttons = state.gamepad.buttons;
+    pad.lx = state.gamepad.thumb_lx;
+    pad.ly = state.gamepad.thumb_ly;
+    pad.left_trigger = state.gamepad.left_trigger;
+    pad.right_trigger = state.gamepad.right_trigger;
+    return pad;
+}
+
+// The audio thread: the kernel's driver takes a 256-frame block every 5.33 ms; each is filled from the mixer.
+class AudioOut {
+public:
+    explicit AudioOut(x360::AudioMixer &mixer) : mixer_(mixer) {}
+    ~AudioOut() { close(); }
+    bool open() {
+        const NTSTATUS status = xsdk_audio_open(0);
+        if (!NT_SUCCESS(status)) {
+            xsdk_log_write("audio: xsdk_audio_open failed: 0x%08X", (unsigned)status);
+            return false;
+        }
+        running_ = true;
+        thread_ = std::thread([this] { run(); });
+        return true;
+    }
+    void close() {
+        if (!running_) return;
+        running_ = false;
+        xsdk_audio_close(); // wakes the feeder in xsdk_audio_next_frame
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    void run() {
+        xsdk_thread_move(kAudioThread);
+        float block[x360::AudioMixer::kBlock * 2];
+        while (running_) {
+            float *frame = nullptr;
+            const NTSTATUS status = xsdk_audio_next_frame(100, &frame);
+            if (status == STATUS_IO_TIMEOUT) continue;
+            if (!NT_SUCCESS(status) || !frame) break;
+            mixer_.fill(block);
+            // Six channels, a channel after another; all six each time, as slots are reused (xsdk/audio.h).
+            std::memset(frame, 0, sizeof(float) * XSDK_AUDIO_FRAME_FLOATS);
+            for (int i = 0; i < x360::AudioMixer::kBlock; ++i) {
+                frame[kLeft + i] = block[2 * i];
+                frame[kRight + i] = block[2 * i + 1];
+            }
+            xsdk_audio_queue_frame();
+        }
+    }
+    static constexpr int kLeft = int(XSDK_AUDIO_FRONT_LEFT) * int(XSDK_AUDIO_FRAME_SAMPLES);
+    static constexpr int kRight = int(XSDK_AUDIO_FRONT_RIGHT) * int(XSDK_AUDIO_FRAME_SAMPLES);
+    x360::AudioMixer &mixer_;
+    std::atomic<bool> running_{false};
+    std::thread thread_;
+};
+
+// The sound board a frame behind the main board, on its own core. One packet in flight: submitting the next
+// waits for the one before (GameLoop::SoundPacket; the Vita's SoundWorker does the same).
+class SoundWorker {
+public:
+    explicit SoundWorker(x360::AudioMixer &mixer) : mixer_(mixer), thread_([this] { run(); }) {}
+    ~SoundWorker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+    void submit(rt::GameLoop::SoundPacket &&packet) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        done_.wait(lock, [this] { return !busy_; });
+        rethrow_locked();
+        packet_ = std::move(packet);
+        busy_ = true;
+        wake_.notify_all();
+    }
+    // Waits for the packet in flight: before the game is reset, paused or destroyed.
+    void finish() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        done_.wait(lock, [this] { return !busy_; });
+        rethrow_locked();
+    }
+
+private:
+    void rethrow_locked() {
+        if (error_) std::rethrow_exception(std::exchange(error_, nullptr));
+    }
+    void run() {
+        xsdk_thread_move(kSoundThread);
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [this] { return busy_ || stopping_; });
+            if (stopping_ && !busy_) return;
+            lock.unlock();
+            try {
+                packet_.execute();
+                if (snd::SoundBoard *sound = packet_.sound()) mixer_.push(sound->take_fm(), sound->take_pcm());
+            } catch (...) {
+                lock.lock();
+                error_ = std::current_exception();
+                lock.unlock();
+            }
+            lock.lock();
+            packet_ = {};
+            busy_ = false;
+            done_.notify_all();
+        }
+    }
+    x360::AudioMixer &mixer_;
+    std::mutex mutex_;
+    std::condition_variable wake_, done_;
+    rt::GameLoop::SoundPacket packet_;
+    bool busy_ = false, stopping_ = false;
+    std::exception_ptr error_;
+    std::thread thread_; // last: it starts running once the members above are made
+};
+
+class App {
+public:
+    App(uint32_t width, uint32_t height)
+        : width_(width), height_(height), mixer_(snd::SoundBoard::kYmClock / 144.0, snd::SoundBoard::kPcmClock / 224.0),
+          audio_(mixer_) {
+        mkdir("game:/save", 0777);
+        mkdir(save_dir().c_str(), 0777);
+        uint8_t bytes[sizeof(Settings)];
+        const std::string path = save_dir() + "/xbox360.bin";
+        if (load_bytes(path, bytes, sizeof bytes) || load_bytes(path + ".bak", bytes, sizeof bytes))
+            std::memcpy(&settings_, bytes, sizeof bytes);
+        settings_.deadzone = std::min<uint8_t>(settings_.deadzone, 50);
+        settings_.volume = std::min<uint8_t>(settings_.volume, 100);
+        apply_settings();
+        if (!audio_.open()) status_ = "No sound: the audio driver could not be opened.";
+        rom_ = find_rom();
+        if (rom_.empty())
+            status_ = std::string("Put your ") + kSet + ".zip beside default.xex, then choose START GAME.";
+        else
+            status_ = "ROM set: " + rom_;
+    }
+    ~App() {
+        stop_game();
+        audio_.close();
+    }
+    // Runs until Quit; returns the dashboard to launch, or empty for the default.
+    std::string run();
+
+private:
+    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Steering, DeadZone, Quit, Items };
+
+    void apply_settings() {
+        mixer_.set_gain(settings_.muted ? 0.f : float(settings_.volume) / 100.f);
+        controls_.set_invert(settings_.invert != 0);
+        controls_.set_deadzone(float(settings_.deadzone) / 100.f);
+    }
+    void save_settings() {
+        if (!save_bytes(save_dir() + "/xbox360.bin", reinterpret_cast<const uint8_t *>(&settings_), sizeof settings_))
+            status_ = "Could not save the settings in game:/save.";
+    }
+    bool save_game() {
+        if (!game_) return true;
+        auto changed = [&](const char *name, const auto &data, std::vector<uint8_t> &previous) {
+            if (data.size() == previous.size() && std::equal(data.begin(), data.end(), previous.begin())) return true;
+            if (!save_bytes(save_dir() + "/" + name, data.data(), data.size())) return false;
+            previous.assign(data.begin(), data.end());
+            return true;
+        };
+        const bool eeprom = changed("ioboard_eeprom.bin", game_->board().io().eeprom, saved_eeprom_);
+        const bool backup = changed("backup_ram.bin", game_->board().backup_ram(), saved_backup_);
+        if (!eeprom || !backup) status_ = "Saving failed: check the free space on the drive.";
+        return eeprom && backup;
+    }
+    void stop_game() {
+        if (!game_) return;
+        try { sound_->finish(); } catch (const std::exception &e) { xsdk_log_write("sound: %s", e.what()); }
+        save_game();
+        sound_.reset();
+        game_.reset();
+        mixer_.clear();
+    }
+    bool start_game();
+    void menu_input(uint32_t pressed);
+    void draw_menu();
+    void game_frames(const x360::Pad &pad, bool connected);
+
+    uint32_t width_, height_;
+    Settings settings_;
+    x360::AudioMixer mixer_;
+    AudioOut audio_;
+    x360::Controls controls_;
+    std::unique_ptr<rt::GameLoop> game_;
+    std::unique_ptr<SoundWorker> sound_;
+    std::vector<uint8_t> saved_eeprom_, saved_backup_;
+    std::string rom_, status_;
+    vita::FrameClock clock_{rt::GameLoop::kFrameHz, 1};
+    bool menu_ = true, quit_ = false, wait_release_ = true;
+    int selection_ = 0;
+    uint8_t pulse_ = 0;
+    uint64_t last_us_ = 0, save_us_ = 0;
+    unsigned frames_ = 0, presents_ = 0;
+    uint64_t fps_us_ = 0;
+    char perf_[96] = "";
+};
+
+bool App::start_game() {
+    stop_game();
+    if (rom_.empty()) rom_ = find_rom();
+    if (rom_.empty()) {
+        status_ = std::string("No ROM set: put ") + kSet + ".zip beside default.xex.";
+        return false;
+    }
+    status_ = "Loading and checking your ROM set...";
+    try {
+        auto images = rt::import_rom_set(rom_);
+        game_ = std::make_unique<rt::GameLoop>(std::move(images));
+        load_saved("ioboard_eeprom.bin", game_->board().io().eeprom);
+        load_saved("backup_ram.bin", game_->board().backup_ram());
+        saved_eeprom_.assign(game_->board().io().eeprom.begin(), game_->board().io().eeprom.end());
+        saved_backup_ = game_->board().backup_ram();
+        sound_ = std::make_unique<SoundWorker>(mixer_);
+        controls_ = x360::Controls{};
+        apply_settings();
+        status_ = "RT/LT: gas/brake  left stick: steer  RB/LB: gears  A B X Y: views  Back: coin  Back+Start: menu";
+        xsdk_log_write("game: %s started from %s", kSet, rom_.c_str());
+        return true;
+    } catch (const std::exception &e) {
+        status_ = e.what();
+        xsdk_log_write("start: %s", e.what());
+        sound_.reset();
+        game_.reset();
+        return false;
+    }
+}
+
+void App::menu_input(uint32_t pressed) {
+    if (pressed & (x360::DpadUp)) selection_ = (selection_ + Items - 1) % Items;
+    if (pressed & (x360::DpadDown)) selection_ = (selection_ + 1) % Items;
+    const int step = int(bool(pressed & x360::DpadRight)) - int(bool(pressed & x360::DpadLeft));
+    if ((pressed & x360::B) && game_) { menu_ = false; return; }
+    if (step) {
+        if (selection_ == Volume) settings_.volume = uint8_t(std::clamp(int(settings_.volume) + 10 * step, 0, 100));
+        else if (selection_ == DeadZone) settings_.deadzone = uint8_t(std::clamp(int(settings_.deadzone) + 5 * step, 0, 50));
+        else return;
+        apply_settings();
+        save_settings();
+        return;
+    }
+    if (!(pressed & x360::A)) return;
+    switch (selection_) {
+    case Start: if (game_ || start_game()) menu_ = false; break;
+    case Reset: if (start_game()) menu_ = false; break;
+    case Test: case Service:
+        if (game_) { pulse_ = selection_ == Test ? 0x04 : 0x08; menu_ = false; }
+        else status_ = "Start the game before using the cabinet's switches.";
+        break;
+    case Sound: settings_.muted ^= 1; apply_settings(); save_settings(); break;
+    case Filter: settings_.sharp ^= 1; save_settings(); break;
+    case Steering: settings_.invert ^= 1; apply_settings(); save_settings(); break;
+    case Volume: case DeadZone: break;
+    case Quit: quit_ = true; break;
+    default: break;
+    }
+}
+
+void App::draw_menu() {
+    const int32_t left = int32_t(width_) / 2 - 360;
+    x360_video_text(left, 60, 3, kWhite, "DAYTONA USA");
+    x360_video_text(left, 124, 1, kGrey, std::strcmp(kSet, "daytona93") == 0 ? "Deluxe '93 (daytona93), Xbox 360"
+                                                                             : "Revision A (daytona), Xbox 360");
+    char volume[32], deadzone[32];
+    std::snprintf(volume, sizeof volume, "VOLUME: %u%%", unsigned(settings_.volume));
+    std::snprintf(deadzone, sizeof deadzone, "STICK DEAD ZONE: %u%%", unsigned(settings_.deadzone));
+    const char *labels[Items] = {game_ ? "RESUME GAME" : "START GAME", "RESET GAME", "TEST SWITCH", "SERVICE COIN",
+        settings_.muted ? "SOUND: MUTED" : "SOUND: ON", volume, settings_.sharp ? "PICTURE: SHARP" : "PICTURE: SMOOTH",
+        settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL", deadzone, "SAVE AND QUIT"};
+    for (int i = 0; i < Items; ++i) {
+        const std::string line = std::string(i == selection_ ? "> " : "  ") + labels[i];
+        x360_video_text(left, 180 + i * 40, 2, i == selection_ ? kGold : kWhite, line.c_str());
+    }
+    x360_video_text(left, 600, 1, kWhite, status_.c_str());
+    x360_video_text(left, 640, 1, kGrey, "D-pad: choose   left/right: change   A: select   B: back to the game");
+}
+
+void App::game_frames(const x360::Pad &pad, bool connected) {
+    const uint64_t now = now_us();
+    const double elapsed = double(now - last_us_) / 1e6;
+    last_us_ = now;
+    // The Guide or one of XAM's dialogs over the title: the game waits (xsdk docs/GUIDE.md, "Saves, the user and
+    // XAM's dialogs").
+    if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
+    const int frames = clock_.advance(elapsed);
+    for (int n = 0; n < frames; ++n) {
+        const auto input = controls_.sample(wait_release_ ? x360::Pad{} : pad);
+        rt::Inputs mapped;
+        mapped.steer = input.steer; mapped.accel = input.accel; mapped.brake = input.brake;
+        mapped.in0 = uint8_t(input.in0 & ~pulse_); mapped.in1 = input.in1; mapped.in2 = input.in2;
+        pulse_ = 0;
+        sound_->submit(game_->run_frame_sound_packet(mapped));
+        ++frames_;
+    }
+    if (now - save_us_ > 5000000) { save_game(); save_us_ = now; }
+}
+
+std::string App::run() {
+    last_us_ = fps_us_ = save_us_ = now_us();
+    uint32_t previous = 0;
+    while (!quit_) {
+        bool connected = false;
+        const x360::Pad pad = read_pad(connected);
+        uint32_t pressed = pad.buttons & ~previous;
+        previous = pad.buttons;
+        if (wait_release_) {
+            pressed = 0;
+            controls_.latch(pad.buttons);
+            if (!(pad.buttons & ~uint32_t(x360::LeftThumb | x360::RightThumb))) wait_release_ = false;
+        }
+        if (!menu_ && !wait_release_ && x360::menu_chord(pad.buttons)) {
+            menu_ = true; wait_release_ = true; pressed = 0;
+            try { if (sound_) sound_->finish(); } catch (const std::exception &e) { status_ = e.what(); }
+            save_game();
+            mixer_.clear();
+        }
+        if (menu_ && pressed) {
+            const bool was_menu = menu_;
+            menu_input(pressed);
+            if (was_menu && !menu_) { wait_release_ = true; clock_.reset(); last_us_ = now_us(); }
+        }
+        if (!menu_ && game_) {
+            try {
+                game_frames(pad, connected);
+            } catch (const std::exception &e) {
+                status_ = e.what();
+                xsdk_log_write("runtime: %s", e.what());
+                menu_ = true;
+                sound_.reset();
+                game_.reset();
+            }
+        } else {
+            last_us_ = now_us();
+        }
+
+        if (!x360_video_begin()) break;
+        if (menu_) {
+            draw_menu();
+        } else if (game_) {
+            const auto &screen = game_->screen();
+            x360_video_screen(screen.data(), uint32_t(game_->screen_width()), rt::GameLoop::kHeight,
+                              uint32_t(game_->screen_width()), settings_.sharp == 0);
+            if (!connected) x360_video_text(40, 40, 2, kGold, "CONNECT CONTROLLER 1");
+            x360_video_text(8, int32_t(height_) - 24, 1, kGrey, perf_);
+        }
+        x360_video_end(menu_ ? kMenuBackground : kBlack);
+        ++presents_;
+        const uint64_t now = now_us();
+        if (now - fps_us_ >= 2000000) {
+            const double seconds = double(now - fps_us_) / 1e6;
+            std::snprintf(perf_, sizeof perf_, "%.1f game frames/s (arcade 57.52), %.1f shown/s, %u sound gaps",
+                          frames_ / seconds, presents_ / seconds, mixer_.underruns());
+            if (game_ && !menu_) xsdk_log_write("perf: %s", perf_);
+            frames_ = presents_ = 0;
+            fps_us_ = now;
+        }
+    }
+    stop_game();
+    // An optional dashboard to go back to (Aurora's .xex on the USB stick, say): one line, its path.
+    std::string dashboard;
+    if (std::FILE *file = std::fopen("game:/dashboard.txt", "rb")) {
+        char line[512] = "";
+        if (std::fgets(line, sizeof line, file)) dashboard = line;
+        std::fclose(file);
+        while (!dashboard.empty() && (dashboard.back() == '\n' || dashboard.back() == '\r' || dashboard.back() == ' '))
+            dashboard.pop_back();
+    }
+    return dashboard;
+}
+
+} // namespace
+
+int main() {
+    xsdk_thread_move(kMainThread);
+    xsdk_log_write("daytona: %s, built %s", kSet, __DATE__);
+    uint32_t width = 0, height = 0;
+    if (!x360_video_open(&width, &height)) {
+        x360_video_close();
+        return 1;
+    }
+    std::string dashboard;
+    try {
+        App app(width, height);
+        dashboard = app.run();
+    } catch (const std::exception &e) {
+        xsdk_log_write("fatal: %s", e.what());
+    }
+    x360_video_close();
+    if (!dashboard.empty()) {
+        xsdk_log_write("daytona: back to %s", dashboard.c_str());
+        xsdk_launch(dashboard.c_str(), nullptr, 0); // returns only if it can't: then the default dashboard
+        xsdk_log_write("daytona: could not launch %s", dashboard.c_str());
+    }
+    return 0;
+}

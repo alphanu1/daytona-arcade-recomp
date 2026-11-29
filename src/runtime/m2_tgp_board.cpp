@@ -10,6 +10,7 @@
 // demand. See THIRD_PARTY.md.
 
 #include "runtime/m2_tgp_board.h"
+#include "runtime/byte_order.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -28,11 +29,8 @@ uint32_t crc32_words(const std::vector<uint32_t> &w) {
     return ~c;
 }
 
-std::vector<uint32_t> words(const std::vector<uint8_t> &b) {
-    std::vector<uint32_t> w(b.size() / 4);
-    std::memcpy(w.data(), b.data(), w.size() * 4);
-    return w;
-}
+// The ROM images are little-endian words; the TGP works on host-order ones.
+std::vector<uint32_t> words(const std::vector<uint8_t> &b) { return le_words(b.data(), b.size()); }
 } // namespace
 
 TgpBoard::TgpBoard(const std::vector<uint8_t> &tables, const std::vector<uint8_t> &copro_data)
