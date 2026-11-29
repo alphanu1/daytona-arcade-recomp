@@ -2,6 +2,7 @@
 // mapping and the audio mixer, on the host without xsdk.
 #include "pad_controls.h"
 #include "audio_mixer.h"
+#include "cabinet_defaults.h"
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -113,9 +114,22 @@ void audio() {
 }
 } // namespace
 
+// The single-cabinet EEPROM: the CRC the game checks (the factory EEPROM's own, 0x27f8, from the same function),
+// and the fields that make it single.
+void eeprom() {
+    std::array<uint8_t, x360::kEepromBytes> e{};
+    x360::single_cabinet_eeprom(e);
+    check(e[0] == 'S' && e[3] == 'A' && e[11] == 0 && e[26] == 2, "eeprom: SEGA header, LINK ID single, upright");
+    check(uint16_t(e[8] | e[9] << 8) == x360::eeprom_crc(e.data()) && x360::eeprom_crc(e.data()) == 0x36d8,
+          "eeprom: its CRC, as test mode wrote it");
+    e[11] = 1; e[26] = 1; e[124] = 1; // the factory settings
+    check(x360::eeprom_crc(e.data()) == 0x27f8, "eeprom: the factory EEPROM's CRC from the same function");
+}
+
 int main() {
     controls();
     audio();
+    eeprom();
     if (failures) std::fprintf(stderr, "xbox360_frontend: %d failures\n", failures);
     else std::printf("xbox360_frontend: all checks passed\n");
     return failures ? 1 : 0;

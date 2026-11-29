@@ -162,7 +162,10 @@ renderer's), draw every frame or every 2nd or 3rd
 often, as the other ports' frame skip), steering inverted, stick dead zone,
 save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
-`.xex`, every five seconds while they change and on leaving. With a
+`.xex`, every five seconds while they change and on leaving. Revision A with no saved
+EEPROM starts as one cabinet on its own (GAME SYSTEM > LINK ID: SINGLE,
+CABINET: UPLIGHT; `cabinet_defaults.h`) instead of the factory's linked
+MASTER, which waits at NETWORK CHECKING; test mode still changes it. With a
 `dashboard.txt` beside `default.xex` holding a `.xex` path (for example
 `usb:\Aurora\Aurora.xex`), SAVE AND QUIT starts it; without one it goes to
 the default dashboard. The Guide pauses the game.

@@ -23,6 +23,7 @@
 //   save/<set>/                              the settings EEPROM, backup RAM, frontend settings
 //   dashboard.txt                            optional: the .xex Quit goes to, e.g. usb:\Aurora\Aurora.xex
 #include "audio_mixer.h"
+#include "cabinet_defaults.h"
 #include "pad_controls.h"
 #include "video_xenos.h"
 #include "gpu/model2_xenos.h"
@@ -126,9 +127,10 @@ bool save_bytes(const std::string &path, const uint8_t *data, size_t size) {
     return false;
 }
 
-template <class C> void load_saved(const std::string &name, C &data) {
+// False when neither the file nor its backup is there (a new install).
+template <class C> bool load_saved(const std::string &name, C &data) {
     const std::string path = save_dir() + "/" + name;
-    if (!load_bytes(path, data.data(), data.size())) load_bytes(path + ".bak", data.data(), data.size());
+    return load_bytes(path, data.data(), data.size()) || load_bytes(path + ".bak", data.data(), data.size());
 }
 
 // The frontend's own settings: one byte each, in this order, in save/<set>/xbox360.bin.
@@ -381,7 +383,12 @@ bool App::start_game() {
         auto images = rt::import_rom_set(rom_);
         game_ = std::make_unique<rt::GameLoop>(std::move(images));
         gpu_.reset(); // a new game's textures
-        load_saved("ioboard_eeprom.bin", game_->board().io().eeprom);
+        if (!load_saved("ioboard_eeprom.bin", game_->board().io().eeprom) && std::strcmp(kSet, "daytona") == 0) {
+            // A new install starts as one cabinet on its own (LINK ID: SINGLE, CABINET: UPLIGHT), not the
+            // factory's linked MASTER, which waits at NETWORK CHECKING; test mode still changes it.
+            x360::single_cabinet_eeprom(game_->board().io().eeprom);
+            xsdk_log_write("game: no saved settings EEPROM: starting as a single cabinet");
+        }
         load_saved("backup_ram.bin", game_->board().backup_ram());
         saved_eeprom_.assign(game_->board().io().eeprom.begin(), game_->board().io().eeprom.end());
         saved_backup_ = game_->board().backup_ram();
