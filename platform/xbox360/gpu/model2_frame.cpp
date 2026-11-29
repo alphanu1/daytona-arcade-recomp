@@ -4,6 +4,7 @@
 #include "texel_index.h"   // platform/vita: one texel index from packed texture RAM
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace x360 {
@@ -89,7 +90,7 @@ int Model2Frame::source_for(const rt::GeoPoly &poly, const rt::VideoMem &mem) {
     const uint32_t *sheets[2] = {(poly.texheader[2] & 0x1000) ? mem.tex1 : mem.tex0,
                                  (poly.texheader[2] & 0x1000) ? mem.tex0 : mem.tex1};
     // Raster's max_level: levels down to the narrower side's 2 texels.
-    if (step_x == 1 && step_y == 1) s.levels = uint32_t(30 - __builtin_clz(std::min(s.source_w, s.source_h))) + 1;
+    if (step_x == 1 && step_y == 1) s.levels = uint32_t(30 - std::countl_zero(std::min(s.source_w, s.source_h))) + 1;
     s.texels.resize(s.level_offset(s.levels));
     const uint8_t transparent_alpha = s.transparent ? 0 : 255; // alpha of index 15
     for (uint32_t level = 0; level < s.levels; ++level) {
