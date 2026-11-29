@@ -175,6 +175,7 @@ public:
     // only). Every other command still runs, so the geometrizer's state is
     // the same.
     bool skip_objects = false;
+#define M2_GEO_SKIP_OBJECTS 1 // (the Vita's own geometrizer, platform/vita/src/runtime/geo.h, has no such switch)
 
     struct plane {
         GeoVertex normal;

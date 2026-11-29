@@ -206,7 +206,11 @@ void M2Board::vblank_start() {
             skip = skip || (frame_ % n != 0 && ((videocontrol_ & 1) == 0 || (frame_ + 1) % n != 0));
         }
 #endif
+#ifdef M2_GEO_SKIP_OBJECTS
         geo_->skip_objects = skip;
+#else
+        (void)skip;
+#endif
         geo_->zclip_w(zclip_);
         geo_->parse(tgp_.geo_read_start());
         video_->frame_start();
