@@ -18,9 +18,20 @@ renderer, and a small frontend.
 The only shader is that quad's (a texture copy); the game's own rendering is
 the shared CPU renderer, so the "one shader path" rule is untouched.
 
-Threads: the i960 and TGP code, the renderer and the GPU on hardware thread 0;
-the sound board, a frame behind (`GameLoop::SoundPacket`, as the Vita's), on
-thread 2, another core; resampling and the audio driver on thread 4.
+Threads: the i960 and TGP code and the GPU on hardware thread 0; the sound
+board, a frame behind (`GameLoop::SoundPacket`, as the Vita's), on thread 2,
+another core; resampling and the audio driver on thread 4. The 3D layer, the
+bulk of a frame (about 75% on a PC in a race), is drawn on several hardware
+threads at once (`rt::RasterPool`, the menu's 3D THREADS, 5 by default): each
+draws every 8-row strip of its share of the screen, interleaved so the sky's
+cheap rows and the road's dear ones spread evenly, and each row is drawn
+exactly as one thread draws it (`tests/test_raster_pool.cpp`; `m2run
+--raster-threads N` against 1: 60 of 60 race frames identical).
+
+The log (`daytona.log` beside the `.xex`) has a line every two seconds with
+where a game frame's time goes: i960 and TGP code, geometry, video (tiles,
+the 3D layer and its thread count, compositing), waiting for the sound
+board, and per shown frame the screen's upload and the wait for the display.
 
 **Status.** Compiles; the runtime it runs is checked big-endian (below). Not
 yet run on a console: frame rate on the Xenon is unmeasured. The menu shows
@@ -95,7 +106,10 @@ dashboard.
 | Back + Start | menu |
 
 The menu: resume, reset, test switch, service coin, sound and volume, picture
-smooth or sharp, steering inverted, stick dead zone, save and quit. Settings,
+smooth or sharp, 3D threads (1 to 6), draw every frame or every 2nd or 3rd
+(the game and its sound still run every frame; only the picture is drawn less
+often, as the other ports' frame skip), steering inverted, stick dead zone,
+save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
 `.xex`, every five seconds while they change and on leaving. With a
 `dashboard.txt` beside `default.xex` holding a `.xex` path (for example

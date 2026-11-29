@@ -215,8 +215,8 @@ void polygons(rt::M2Board &board, Rng &r) {
         for (int i = 0; i < p.num_vertices; ++i) {
             const float a = 6.2831853f * float(i) / float(p.num_vertices);
             const float radius = rnd(r, 20.0f, 160.0f);
-            p.v[i].x = (cx + radius * (a < 3.1415926f ? 1.0f - a / 1.5707963f : a / 1.5707963f - 3.0f)) * z / 100.0f;
-            p.v[i].y = (cy + radius * (a < 3.1415926f ? 1.0f : -1.0f) * 0.5f) * z / 100.0f;
+            p.v[i].x = (cx + radius * (a < 3.1415926f ? 1.0f - a / 1.5707963f : a / 1.5707963f - 3.0f)) * z;
+            p.v[i].y = (cy + radius * (a < 3.1415926f ? 1.0f : -1.0f) * 0.5f) * z;
             p.v[i].p[0] = z;
             p.v[i].p[1] = rnd(r, -4096.0f, 4096.0f);
             p.v[i].p[2] = rnd(r, -4096.0f, 4096.0f);

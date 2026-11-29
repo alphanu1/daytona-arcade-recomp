@@ -109,6 +109,7 @@ add_library(runtime STATIC
     src/runtime/geo.cpp
     src/runtime/raster.cpp
     src/runtime/video.cpp
+    src/runtime/raster_pool.cpp
     src/runtime/m2_board.cpp
     src/runtime/game_loop.cpp
     src/runtime/zip.cpp
@@ -147,6 +148,11 @@ else()
     message(STATUS "extern/lzma not found: 7z ROM sets unsupported (run scripts/setup.py)")
 endif()
 target_link_libraries(runtime PUBLIC trace i960)
+# The 3D layer can be drawn in bands on several threads (Video::set_raster_threads: m2run --raster-threads,
+# the Xbox 360). The Vita's and the Dreamcast's own runtime builds leave it out.
+find_package(Threads REQUIRED)
+target_link_libraries(runtime PUBLIC Threads::Threads)
+target_compile_definitions(runtime PRIVATE M2_RASTER_THREADS=1)
 
 # YM3438 (the sound board's FM chip): ymfm, BSD-3, fetched by
 # scripts/setup.py into extern/ymfm.
@@ -454,6 +460,11 @@ if(NOT MSVC)
         -Wno-unused-but-set-variable -Wno-attributes)
 endif()
 add_test(NAME endian_parity_fast COMMAND test_endian_parity_fast)
+
+# The 3D layer drawn in bands on several threads equals the one-thread layer (no ROM).
+add_executable(test_raster_pool tests/test_raster_pool.cpp)
+target_link_libraries(test_raster_pool PRIVATE runtime)
+add_test(NAME raster_pool COMMAND test_raster_pool)
 
 # The Xbox 360 frontend's controller mapping and audio mixer (platform/xbox360), without xsdk.
 add_executable(test_xbox360_frontend tests/test_xbox360_frontend.cpp)

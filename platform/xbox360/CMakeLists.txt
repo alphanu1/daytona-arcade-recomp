@@ -84,7 +84,7 @@ target_compile_options(x360_ymfm PRIVATE -w)
 
 # The desktop's native runtime, unchanged (src/runtime/byte_order.h makes it big-endian safe; the test
 # endian_parity checks it). ZIP ROM sets only: 7z's solid archives need too much memory beside the game.
-set(RUNTIME_FILES enhance cpu tgp m2_tgp_board geo raster video m2_board game_loop zip rom_import archive
+set(RUNTIME_FILES enhance cpu tgp m2_tgp_board geo raster raster_pool video m2_board game_loop zip rom_import archive
     m2_replay_bus lockstep snd_cpu multipcm sound_board native_sample_mixer native_sound_sequencer
     native_sound_engine comm_board)
 set(RUNTIME_SOURCES)
@@ -99,7 +99,9 @@ target_link_libraries(x360_runtime PUBLIC x360_trace x360_i960 x360_ymfm)
 target_compile_definitions(x360_runtime PUBLIC M2_ROMSET="${DAYTONA_X360_ROMSET}"
     # The generated code's direct work-RAM accesses (scripts/build_xbox360.py --fast-inaccuracy), as the Vita's;
     # it runs code that wasn't rewritten unchanged. PUBLIC: generated code and runtime share the layouts.
-    M2_FAST_GEN=1)
+    M2_FAST_GEN=1
+    # The 3D layer in bands on several hardware threads (main.cpp: Video::set_raster_threads).
+    M2_RASTER_THREADS=1)
 if(DAYTONA_X360_FAST_PATHS)
     target_compile_definitions(x360_runtime PUBLIC M2_FAST_BUS=1 M2_FAST_TGP=1 M2_FAST_CPU=1 M2_FAST_GEO=1)
 endif()

@@ -3,14 +3,15 @@
 // through XamInputGetState, sound through xsdk's audio driver. Modelled on
 // the Vita's CPU-renderer frontend (platform/vita/main.cpp).
 //
-// Threads, one hardware thread each (xsdk places a new thread on its
-// creator's, so each moves itself; xsdk docs/GUIDE.md, "Threads and where
-// they run"):
-//   0  main: the i960 and TGP code, the CPU renderer, the GPU, the menu
+// Threads, by hardware thread (xsdk places a new thread on its creator's, so
+// each moves itself; xsdk docs/GUIDE.md, "Threads and where they run"):
+//   0  main: the i960 and TGP code, the GPU, the menu, the 3D layer's first band
 //   2  sound: the sound board's 68000 code and chips, a frame behind the main
 //      board (GameLoop::SoundPacket), on another core
 //   4  audio: resampling to 48 kHz, feeding the kernel's driver, which calls
 //      back on hardware thread 4 too
+//   1 3 5 4 2  the 3D layer's other bands (rt::RasterPool), as many as the
+//      menu's 3D THREADS asks for, the busy threads' cores last
 //
 // Files are beside the .xex, on game: (the folder it was started from):
 //   daytona93.zip (or roms/daytona93.zip)  the ROM set, as MAME names it
@@ -56,6 +57,9 @@ namespace {
 
 constexpr const char *kSet = M2_ROMSET;
 constexpr uint32_t kMainThread = 0, kSoundThread = 2, kAudioThread = 4;
+// Where the 3D layer's bands after the first go, in order (the menu's 3D THREADS, up to 6).
+constexpr uint32_t kRasterThreads[] = {1, 3, 5, 4, 2};
+constexpr int kMaxRasterThreads = 1 + int(sizeof kRasterThreads / sizeof kRasterThreads[0]);
 constexpr uint32_t kWhite = 0xFFEBEBEB, kGold = 0xFFFFC846, kGrey = 0xFF9A9AA0, kBlack = 0xFF000000;
 constexpr uint32_t kMenuBackground = 0xFF10121A;
 
@@ -64,6 +68,13 @@ uint64_t now_us() {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return uint64_t(t.tv_sec) * 1000000u + uint64_t(t.tv_nsec) / 1000u;
 }
+
+// Where a game frame's time goes, summed between log lines (microseconds): the runtime's stages
+// (rt::FrameProfile, rt::VideoProfile) and the frontend's own.
+struct Perf {
+    uint64_t frames = 0, total = 0, core = 0, geometry = 0, tiles = 0, raster = 0, composite = 0, video = 0;
+    uint64_t sound_wait = 0, upload = 0, display_wait = 0, presents = 0;
+};
 
 std::string save_dir() { return std::string("game:/save/") + kSet; }
 
@@ -115,11 +126,14 @@ template <class C> void load_saved(const std::string &name, C &data) {
 }
 
 // The frontend's own settings: one byte each, in this order, in save/<set>/xbox360.bin.
+// (A file of another size, from an older build, is ignored: the defaults.)
 struct Settings {
     uint8_t muted = 0, sharp = 0, invert = 0, deadzone = 15; // deadzone in percent
     uint8_t volume = 100;                                     // percent
+    uint8_t raster_threads = 5;                               // the 3D layer's threads, 1..kMaxRasterThreads
+    uint8_t frame_skip = 0;                                   // board frames not drawn after each drawn one, 0..2
 };
-static_assert(sizeof(Settings) == 5);
+static_assert(sizeof(Settings) == 7);
 
 x360::Pad read_pad(bool &connected) {
     INPUT_STATE state{};
@@ -257,6 +271,8 @@ public:
             std::memcpy(&settings_, bytes, sizeof bytes);
         settings_.deadzone = std::min<uint8_t>(settings_.deadzone, 50);
         settings_.volume = std::min<uint8_t>(settings_.volume, 100);
+        settings_.raster_threads = uint8_t(std::clamp(int(settings_.raster_threads), 1, kMaxRasterThreads));
+        settings_.frame_skip = std::min<uint8_t>(settings_.frame_skip, 2);
         apply_settings();
         if (!audio_.open()) status_ = "No sound: the audio driver could not be opened.";
         rom_ = find_rom();
@@ -273,12 +289,20 @@ public:
     std::string run();
 
 private:
-    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Steering, DeadZone, Quit, Items };
+    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Threads, Skip, Steering, DeadZone, Quit, Items };
 
     void apply_settings() {
         mixer_.set_gain(settings_.muted ? 0.f : float(settings_.volume) / 100.f);
         controls_.set_invert(settings_.invert != 0);
         controls_.set_deadzone(float(settings_.deadzone) / 100.f);
+        if (game_) {
+            game_->set_frame_skip(settings_.frame_skip);
+            auto &video = game_->board().video();
+            if (video.raster_threads() != settings_.raster_threads)
+                video.set_raster_threads(settings_.raster_threads, [](int worker) {
+                    xsdk_thread_move(kRasterThreads[size_t(worker - 1) % std::size(kRasterThreads)]);
+                });
+        }
     }
     void save_settings() {
         if (!save_bytes(save_dir() + "/xbox360.bin", reinterpret_cast<const uint8_t *>(&settings_), sizeof settings_))
@@ -325,8 +349,9 @@ private:
     uint8_t pulse_ = 0;
     uint64_t last_us_ = 0, save_us_ = 0;
     unsigned frames_ = 0, presents_ = 0;
+    Perf perf_sum_;
     uint64_t fps_us_ = 0;
-    char perf_[96] = "";
+    char perf_[160] = "";
 };
 
 bool App::start_game() {
@@ -345,6 +370,8 @@ bool App::start_game() {
         saved_eeprom_.assign(game_->board().io().eeprom.begin(), game_->board().io().eeprom.end());
         saved_backup_ = game_->board().backup_ram();
         sound_ = std::make_unique<SoundWorker>(mixer_);
+        game_->set_profile_clock(now_us);
+        game_->board().video().set_profile_clock(now_us);
         controls_ = x360::Controls{};
         apply_settings();
         status_ = "RT/LT: gas/brake  left stick: steer  RB/LB: gears  A B X Y: views  Back: coin  Back+Start: menu";
@@ -367,6 +394,9 @@ void App::menu_input(uint32_t pressed) {
     if (step) {
         if (selection_ == Volume) settings_.volume = uint8_t(std::clamp(int(settings_.volume) + 10 * step, 0, 100));
         else if (selection_ == DeadZone) settings_.deadzone = uint8_t(std::clamp(int(settings_.deadzone) + 5 * step, 0, 50));
+        else if (selection_ == Threads)
+            settings_.raster_threads = uint8_t(std::clamp(int(settings_.raster_threads) + step, 1, kMaxRasterThreads));
+        else if (selection_ == Skip) settings_.frame_skip = uint8_t(std::clamp(int(settings_.frame_skip) + step, 0, 2));
         else return;
         apply_settings();
         save_settings();
@@ -383,7 +413,7 @@ void App::menu_input(uint32_t pressed) {
     case Sound: settings_.muted ^= 1; apply_settings(); save_settings(); break;
     case Filter: settings_.sharp ^= 1; save_settings(); break;
     case Steering: settings_.invert ^= 1; apply_settings(); save_settings(); break;
-    case Volume: case DeadZone: break;
+    case Volume: case DeadZone: case Threads: case Skip: break;
     case Quit: quit_ = true; break;
     default: break;
     }
@@ -394,15 +424,18 @@ void App::draw_menu() {
     x360_video_text(left, 60, 3, kWhite, "DAYTONA USA");
     x360_video_text(left, 124, 1, kGrey, std::strcmp(kSet, "daytona93") == 0 ? "Deluxe '93 (daytona93), Xbox 360"
                                                                              : "Revision A (daytona), Xbox 360");
-    char volume[32], deadzone[32];
+    char volume[32], deadzone[32], threads[32];
     std::snprintf(volume, sizeof volume, "VOLUME: %u%%", unsigned(settings_.volume));
     std::snprintf(deadzone, sizeof deadzone, "STICK DEAD ZONE: %u%%", unsigned(settings_.deadzone));
+    std::snprintf(threads, sizeof threads, "3D THREADS: %u", unsigned(settings_.raster_threads));
+    static const char *const skips[] = {"DRAW: EVERY FRAME", "DRAW: EVERY 2ND FRAME", "DRAW: EVERY 3RD FRAME"};
     const char *labels[Items] = {game_ ? "RESUME GAME" : "START GAME", "RESET GAME", "TEST SWITCH", "SERVICE COIN",
         settings_.muted ? "SOUND: MUTED" : "SOUND: ON", volume, settings_.sharp ? "PICTURE: SHARP" : "PICTURE: SMOOTH",
-        settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL", deadzone, "SAVE AND QUIT"};
+        threads, skips[settings_.frame_skip], settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL", deadzone,
+        "SAVE AND QUIT"};
     for (int i = 0; i < Items; ++i) {
         const std::string line = std::string(i == selection_ ? "> " : "  ") + labels[i];
-        x360_video_text(left, 180 + i * 40, 2, i == selection_ ? kGold : kWhite, line.c_str());
+        x360_video_text(left, 160 + i * 34, 2, i == selection_ ? kGold : kWhite, line.c_str());
     }
     x360_video_text(left, 600, 1, kWhite, status_.c_str());
     x360_video_text(left, 640, 1, kGrey, "D-pad: choose   left/right: change   A: select   B: back to the game");
@@ -422,7 +455,16 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
         mapped.steer = input.steer; mapped.accel = input.accel; mapped.brake = input.brake;
         mapped.in0 = uint8_t(input.in0 & ~pulse_); mapped.in1 = input.in1; mapped.in2 = input.in2;
         pulse_ = 0;
-        sound_->submit(game_->run_frame_sound_packet(mapped));
+        auto packet = game_->run_frame_sound_packet(mapped);
+        const uint64_t before_submit = now_us();
+        sound_->submit(std::move(packet)); // waits for the sound board's previous frame
+        perf_sum_.sound_wait += now_us() - before_submit;
+        const auto &p = game_->last_profile();
+        const auto &v = game_->board().video().last_profile();
+        perf_sum_.total += p.total, perf_sum_.core += p.core(), perf_sum_.geometry += p.geometry;
+        perf_sum_.video += p.video, perf_sum_.tiles += v.tile_cache + v.tile_draw, perf_sum_.raster += v.raster;
+        perf_sum_.composite += v.composite;
+        ++perf_sum_.frames;
         ++frames_;
     }
     if (now - save_us_ > 5000000) { save_game(); save_us_ = now; }
@@ -466,13 +508,18 @@ std::string App::run() {
             last_us_ = now_us();
         }
 
+        const uint64_t before_begin = now_us();
         if (!x360_video_begin()) break;
+        perf_sum_.display_wait += now_us() - before_begin;
         if (menu_) {
             draw_menu();
         } else if (game_) {
             const auto &screen = game_->screen();
+            const uint64_t before_upload = now_us();
             x360_video_screen(screen.data(), uint32_t(game_->screen_width()), rt::GameLoop::kHeight,
                               uint32_t(game_->screen_width()), settings_.sharp == 0);
+            perf_sum_.upload += now_us() - before_upload;
+            ++perf_sum_.presents;
             if (!connected) x360_video_text(40, 40, 2, kGold, "CONNECT CONTROLLER 1");
             x360_video_text(8, int32_t(height_) - 24, 1, kGrey, perf_);
         }
@@ -483,7 +530,21 @@ std::string App::run() {
             const double seconds = double(now - fps_us_) / 1e6;
             std::snprintf(perf_, sizeof perf_, "%.1f game frames/s (arcade 57.52), %.1f shown/s, %u sound gaps",
                           frames_ / seconds, presents_ / seconds, mixer_.underruns());
-            if (game_ && !menu_) xsdk_log_write("perf: %s", perf_);
+            if (game_ && !menu_) {
+                const Perf &q = perf_sum_;
+                const double n = q.frames ? double(q.frames) : 1.0, m = q.presents ? double(q.presents) : 1.0;
+                xsdk_log_write("perf: %s; ms per game frame: total %.1f = i960+TGP %.1f + geometry %.1f + video %.1f "
+                               "(tiles %.1f, 3D %.1f on %d threads, composite %.1f) + sound wait %.1f; per shown "
+                               "frame: upload %.1f, display wait %.1f; draw every %d",
+                               perf_, q.total / n / 1e3, q.core / n / 1e3, q.geometry / n / 1e3, q.video / n / 1e3,
+                               q.tiles / n / 1e3, q.raster / n / 1e3, game_->board().video().raster_threads(),
+                               q.composite / n / 1e3, q.sound_wait / n / 1e3, q.upload / m / 1e3,
+                               q.display_wait / m / 1e3, settings_.frame_skip + 1);
+                std::snprintf(perf_, sizeof perf_, "%.1f fps (57.5)  3D %.1f ms on %d threads  frame %.1f ms  "
+                              "%u sound gaps", frames_ / seconds, q.raster / n / 1e3,
+                              game_->board().video().raster_threads(), q.total / n / 1e3, mixer_.underruns());
+            }
+            perf_sum_ = {};
             frames_ = presents_ = 0;
             fps_us_ = now;
         }
