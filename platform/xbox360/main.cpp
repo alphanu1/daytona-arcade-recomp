@@ -134,16 +134,18 @@ template <class C> bool load_saved(const std::string &name, C &data) {
     return load_bytes(path, data.data(), data.size()) || load_bytes(path + ".bak", data.data(), data.size());
 }
 
-// The frontend's own settings: one byte each, in this order, in save/<set>/xbox360.bin.
-// (A file of another size, from an older build, is ignored: the defaults.)
+// The frontend's own settings: one byte each, in this order, in save/<set>/xbox360.bin. New ones go at the end:
+// a shorter file, from an older build, sets the ones it has, the rest keep their defaults.
 struct Settings {
     uint8_t muted = 0, sharp = 0, invert = 0, deadzone = 15; // deadzone in percent
     uint8_t volume = 100;                                     // percent
     uint8_t raster_threads = 5;                               // the 3D layer's threads, 1..kMaxRasterThreads
     uint8_t frame_skip = 0;                                   // board frames not drawn after each drawn one, 0..2
     uint8_t renderer = 0;                                     // the 3D layer: 0 the CPU's (exact), 1 the GPU's
+    uint8_t steer_smooth = 1;                                 // stick steering: 1 smooth (curve, eased), 0 direct
+    uint8_t steer_range = 60;                                 // smooth: the lock most of the stick reaches, percent
 };
-static_assert(sizeof(Settings) == 8);
+static_assert(sizeof(Settings) == 10);
 
 x360::Pad read_pad(bool &connected) {
     INPUT_STATE state{};
@@ -275,15 +277,21 @@ public:
           audio_(mixer_) {
         mkdir("game:/save", 0777);
         mkdir(save_dir().c_str(), 0777);
-        uint8_t bytes[sizeof(Settings)];
         const std::string path = save_dir() + "/xbox360.bin";
-        if (load_bytes(path, bytes, sizeof bytes) || load_bytes(path + ".bak", bytes, sizeof bytes))
-            std::memcpy(&settings_, bytes, sizeof bytes);
+        for (size_t size = sizeof(Settings); size >= 7; --size) { // 7: the first build's settings
+            uint8_t bytes[sizeof(Settings)];
+            if (load_bytes(path, bytes, size) || load_bytes(path + ".bak", bytes, size)) {
+                std::memcpy(&settings_, bytes, size);
+                break;
+            }
+        }
         settings_.deadzone = std::min<uint8_t>(settings_.deadzone, 50);
         settings_.volume = std::min<uint8_t>(settings_.volume, 100);
         settings_.raster_threads = uint8_t(std::clamp(int(settings_.raster_threads), 1, kMaxRasterThreads));
         settings_.frame_skip = std::min<uint8_t>(settings_.frame_skip, 2);
         settings_.renderer = std::min<uint8_t>(settings_.renderer, 1);
+        settings_.steer_smooth = std::min<uint8_t>(settings_.steer_smooth, 1);
+        settings_.steer_range = uint8_t(std::clamp(int(settings_.steer_range), 30, 100) / 10 * 10);
         apply_settings();
         if (!audio_.open()) status_ = "No sound: the audio driver could not be opened.";
         rom_ = find_rom();
@@ -300,13 +308,15 @@ public:
     std::string run();
 
 private:
-    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Renderer, Threads, Skip, Steering, DeadZone, Quit,
-                Items };
+    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Renderer, Threads, Skip, Steering, SteerFeel,
+                SteerRange, DeadZone, Quit, Items };
 
     void apply_settings() {
         mixer_.set_gain(settings_.muted ? 0.f : float(settings_.volume) / 100.f);
         controls_.set_invert(settings_.invert != 0);
         controls_.set_deadzone(float(settings_.deadzone) / 100.f);
+        controls_.set_smooth(settings_.steer_smooth != 0);
+        controls_.set_range(float(settings_.steer_range) / 100.f);
         if (settings_.renderer && !gpu_.is_open() && !gpu_.open()) {
             settings_.renderer = 0;
             status_ = "The GPU renderer could not start (see the log): the CPU draws the 3D.";
@@ -425,6 +435,8 @@ void App::menu_input(uint32_t pressed) {
         else if (selection_ == Threads)
             settings_.raster_threads = uint8_t(std::clamp(int(settings_.raster_threads) + step, 1, kMaxRasterThreads));
         else if (selection_ == Skip) settings_.frame_skip = uint8_t(std::clamp(int(settings_.frame_skip) + step, 0, 2));
+        else if (selection_ == SteerRange)
+            settings_.steer_range = uint8_t(std::clamp(int(settings_.steer_range) + 10 * step, 30, 100));
         else return;
         apply_settings();
         save_settings();
@@ -442,7 +454,8 @@ void App::menu_input(uint32_t pressed) {
     case Filter: settings_.sharp ^= 1; save_settings(); break;
     case Renderer: settings_.renderer ^= 1; apply_settings(); save_settings(); break;
     case Steering: settings_.invert ^= 1; apply_settings(); save_settings(); break;
-    case Volume: case DeadZone: case Threads: case Skip: break;
+    case SteerFeel: settings_.steer_smooth ^= 1; apply_settings(); save_settings(); break;
+    case Volume: case DeadZone: case Threads: case Skip: case SteerRange: break;
     case Quit: quit_ = true; break;
     default: break;
     }
@@ -453,21 +466,25 @@ void App::draw_menu() {
     x360_video_text(left, 60, 3, kWhite, "DAYTONA USA");
     x360_video_text(left, 124, 1, kGrey, std::strcmp(kSet, "daytona93") == 0 ? "Deluxe '93 (daytona93), Xbox 360"
                                                                              : "Revision A (daytona), Xbox 360");
-    char volume[32], deadzone[32], threads[32];
+    char volume[32], deadzone[32], threads[32], range[40];
     std::snprintf(volume, sizeof volume, "VOLUME: %u%%", unsigned(settings_.volume));
     std::snprintf(deadzone, sizeof deadzone, "STICK DEAD ZONE: %u%%", unsigned(settings_.deadzone));
     std::snprintf(threads, sizeof threads, "3D THREADS: %u", unsigned(settings_.raster_threads));
+    std::snprintf(range, sizeof range, "STEERING RANGE: %u%%%s", unsigned(settings_.steer_range),
+                  settings_.steer_smooth ? "" : " (SMOOTH ONLY)");
     static const char *const skips[] = {"DRAW: EVERY FRAME", "DRAW: EVERY 2ND FRAME", "DRAW: EVERY 3RD FRAME"};
     const char *labels[Items] = {game_ ? "RESUME GAME" : "START GAME", "RESET GAME", "TEST SWITCH", "SERVICE COIN",
         settings_.muted ? "SOUND: MUTED" : "SOUND: ON", volume, settings_.sharp ? "PICTURE: SHARP" : "PICTURE: SMOOTH",
-        settings_.renderer ? "RENDERER: GPU" : "RENDERER: CPU (EXACT)", threads, skips[settings_.frame_skip], settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL", deadzone,
+        settings_.renderer ? "RENDERER: GPU" : "RENDERER: CPU (EXACT)", threads, skips[settings_.frame_skip],
+        settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL",
+        settings_.steer_smooth ? "STEERING FEEL: SMOOTH" : "STEERING FEEL: DIRECT", range, deadzone,
         "SAVE AND QUIT"};
     for (int i = 0; i < Items; ++i) {
         const std::string line = std::string(i == selection_ ? "> " : "  ") + labels[i];
-        x360_video_text(left, 160 + i * 34, 2, i == selection_ ? kGold : kWhite, line.c_str());
+        x360_video_text(left, 150 + i * 30, 2, i == selection_ ? kGold : kWhite, line.c_str());
     }
-    x360_video_text(left, 600, 1, kWhite, status_.c_str());
-    x360_video_text(left, 640, 1, kGrey, "D-pad: choose   left/right: change   A: select   B: back to the game");
+    x360_video_text(left, 618, 1, kWhite, status_.c_str());
+    x360_video_text(left, 652, 1, kGrey, "D-pad: choose   left/right: change   A: select   B: back to the game");
 }
 
 void App::game_frames(const x360::Pad &pad, bool connected) {
@@ -480,6 +497,14 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     const int frames = clock_.advance(elapsed);
     for (int n = 0; n < frames; ++n) {
         if (n + 1 < frames) { game_->board().skip_next_draw(); ++perf_sum_.caught_up; } // only the last is shown
+        // The car's speed, for smooth steering: Revision A's word at 0x505198, about (HUD km/h + 14.5) / 1.055
+        // (docs/gamepad-steering.md; not found on the '93 set, where the lock doesn't shrink with speed).
+        float speed = 0.f;
+        if (std::strcmp(kSet, "daytona") == 0) {
+            const int32_t raw = int32_t(game_->board().read_dword(0x505198));
+            speed = raw > 0 && raw < 400 ? std::max(0.f, 1.055f * float(raw) - 14.5f) / 215.f : 0.f;
+        }
+        controls_.set_speed(speed);
         const auto input = controls_.sample(wait_release_ ? x360::Pad{} : pad);
         rt::Inputs mapped;
         mapped.steer = input.steer; mapped.accel = input.accel; mapped.brake = input.brake;
