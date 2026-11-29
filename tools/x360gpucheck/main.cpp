@@ -5,7 +5,11 @@
 // and reports how many pixels differ. --dump DIR writes the pairs side by side
 // (CPU left, GPU right) as .ppm.
 //
-//   x360gpucheck IMAGES_DIR FRAMES [--every N] [--from F] [--inputs FILE] [--nvram DIR] [--dump DIR]
+//   x360gpucheck IMAGES_DIR FRAMES [--every N] [--from F] [--inputs FILE] [--nvram DIR] [--dump DIR] [--composite]
+//
+// --composite: runs the game in Video's external-3D mode, as the console's GPU renderer does, and dumps the
+// whole picture as the console composes it (the back layer, the polygons, the front layer's opaque pixels),
+// as DIR/composite<frame>.ppm, to set beside m2run --dump's screen of the same frame.
 
 #include "gpu/model2_frame.h"
 #include "gpu/model2_reference.h"
@@ -31,15 +35,25 @@ int main(int argc, char **argv) {
     const uint64_t frames = std::strtoull(argv[2], nullptr, 10);
     uint64_t every = 60, from = 0;
     std::string inputs, nvram, dump;
+    bool composite = false;
+    int skip_draws = 0; // --skip-draws N: the frontend's catch-up, N undrawn frames before each drawn one
+    for (int i = 3; i < argc; ++i)
+        if (!std::strcmp(argv[i], "--composite")) composite = true;
     for (int i = 3; i + 1 < argc; i += 2) {
+        if (!std::strcmp(argv[i], "--composite")) { --i; continue; }
         if (!std::strcmp(argv[i], "--every")) every = std::max<uint64_t>(1, std::strtoull(argv[i + 1], nullptr, 10));
         else if (!std::strcmp(argv[i], "--from")) from = std::strtoull(argv[i + 1], nullptr, 10);
         else if (!std::strcmp(argv[i], "--inputs")) inputs = argv[i + 1];
         else if (!std::strcmp(argv[i], "--nvram")) nvram = argv[i + 1];
         else if (!std::strcmp(argv[i], "--dump")) dump = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--skip-draws")) skip_draws = std::atoi(argv[i + 1]);
     }
     try {
         rt::GameLoop game(dir);
+        if (composite) {
+            game.board().video().set_external_3d(true);
+            game.board().video().set_cpu_layers(true); // as the console's frontend
+        }
         if (!nvram.empty()) tools::load_nvram(game, nvram);
         tools::Script script;
         if (!inputs.empty()) script.load(inputs);
@@ -51,10 +65,39 @@ int main(int argc, char **argv) {
         double worst = 0, sum = 0;
         unsigned checked = 0;
         for (uint64_t f = 0; f < frames; ++f) {
+            if (skip_draws && f % uint64_t(skip_draws + 1) != uint64_t(skip_draws) && f + 1 < frames)
+                game.board().skip_next_draw();
             game.run_frame(script.at(game.board().frame()));
             const rt::Video &video = game.board().video();
             if (f < from || (f - from) % every) {
                 frame.build(video); // keeps the texture cache as the console's does
+                continue;
+            }
+            if (composite) {
+                frame.build(video);
+                for (int pass = 0; pass < 64 && frame.stats().deferred_sources; ++pass) frame.build(video);
+                const auto &back = video.background_layer(), &front = video.foreground_layer();
+                const size_t w = back.size() / rt::Video::H, fw = front.size() / rt::Video::H;
+                pixels.assign(size_t(rt::Video::W) * rt::Video::H, 0);
+                for (int y = 0; y < rt::Video::H; ++y)
+                    for (int x = 0; x < rt::Video::W; ++x)
+                        pixels[size_t(y) * rt::Video::W + size_t(x)] = back[size_t(y) * w + size_t(x)] & 0xffffffu;
+                gpu.draw(frame, pixels, rt::Video::W, rt::Video::H);
+                for (int y = 0; y < rt::Video::H; ++y)
+                    for (int x = 0; x < rt::Video::W; ++x) {
+                        const uint32_t c = front[size_t(y) * fw + size_t(x)];
+                        if (c >> 24 >= 0x80) pixels[size_t(y) * rt::Video::W + size_t(x)] = c & 0xffffffu;
+                    }
+                const std::string path = dump + "/composite" + std::to_string(f) + ".ppm";
+                if (FILE *out = std::fopen(path.c_str(), "wb")) {
+                    std::fprintf(out, "P6 %d %d 255\n", rt::Video::W, rt::Video::H);
+                    for (uint32_t c : pixels) {
+                        const unsigned char rgb[3] = {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c)};
+                        std::fwrite(rgb, 1, 3, out);
+                    }
+                    std::fclose(out);
+                }
+                ++checked;
                 continue;
             }
             const auto &polys = video.gpu_polys();
@@ -100,6 +143,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        std::printf("x360gpucheck: last screen hash %016llx\n", (unsigned long long)game.board().video().screen_hash());
         std::printf("x360gpucheck: %u frames checked, pixels differing by more than 24: mean %.2f%%, worst %.2f%%\n",
                     checked, checked ? sum / checked * 100.0 : 0.0, worst * 100.0);
     } catch (const std::exception &e) {

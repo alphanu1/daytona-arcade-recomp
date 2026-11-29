@@ -24,8 +24,10 @@ texture copy) and the game's rendering is the shared CPU renderer.
 
 The 3D layer is most of a frame on the CPU (about 75% on a PC in a race), so
 the menu can hand the polygons to Xenos instead. Video's external-3D mode
-(the Vita's GPU path) keeps the System 24 tile layers on the CPU, behind and
-in front, and skips the CPU rasterizer; `gpu/model2_frame.cpp` turns the
+(the Vita's GPU path), with `Video::set_cpu_layers` (the Vita's GPU draws the
+tile layers itself, so without it the CPU composes none: no sky, clouds or
+HUD), keeps the System 24 tile layers on the CPU, behind and in front, and
+skips the CPU rasterizer; `gpu/model2_frame.cpp` turns the
 frame's polygons into a draw list and `gpu/model2_xenos.cpp` draws it between
 the two layers. The design is the Vita's (`platform/vita/gpu_gl.cpp`):
 
@@ -77,6 +79,13 @@ draws every 8-row strip of its share of the screen, interleaved so the sky's
 cheap rows and the road's dear ones spread evenly, and each row is drawn
 exactly as one thread draws it (`tests/test_raster_pool.cpp`; `m2run
 --raster-threads N` against 1: 60 of 60 race frames identical).
+
+Pacing: the game runs at the arcade's 57.52 Hz by the clock. After a slow
+frame the frontend runs up to three game frames before the next shown one,
+the ones in between not drawn (`M2Board::skip_next_draw`), so the game and its
+music keep their pace and only the picture drops frames; before, a slow frame
+was time lost, and the music slowed with it. (`x360gpucheck --skip-draws 2`:
+the same picture at frame 5000 of `race_basic.txt` as drawing every frame.)
 
 The log (`daytona.log` beside the `.xex`) has a line every two seconds with
 where a game frame's time goes: i960 and TGP code, geometry, video (tiles,

@@ -1,5 +1,21 @@
 # Handoff
 
+## Xbox 360: sky and HUD in GPU mode; music pace under frame drops (2026-11-29)
+
+First console run of RENDERER: GPU: 45-55 fps, no clouds, and the attract
+music slowing with the frame rate. The clouds (and sky, and HUD): in external
+3D without the desktop flag, `Video::screen_update` returned before composing
+any System 24 layer while `system24_gpu_compatible()` (the Vita's GPU draws
+them from tile textures), so the Xbox 360's back and front layers were never
+filled. `Video::set_cpu_layers(true)` (the Xbox 360 frontend) composes them;
+`x360gpucheck --composite` (the console's picture: back layer, the polygons
+through the GPU model, front layer) now matches m2run's screen. The music:
+`FrameClock` allowed one game frame per shown frame, so time lost to a slow
+frame was dropped and the game, with its sound board, ran slow. It now runs
+up to 3, all but the last with `M2Board::skip_next_draw` (no screen update;
+the game logic and sound as before: same screen hash at frame 5000 with 2 of
+3 frames undrawn). The perf log counts the frames caught up.
+
 ## Xbox 360 GPU renderer (2026-11-29)
 
 Menu RENDERER: GPU (default CPU, exact) draws the Model 2 polygons on Xenos:
