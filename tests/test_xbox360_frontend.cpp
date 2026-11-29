@@ -114,6 +114,39 @@ void audio() {
 }
 } // namespace
 
+// Smooth steering (the desktop's gamepad fix): half the stick turns far less than half the lock, a held stick
+// eases to its lock over a few frames, full lock is reached at the end of the travel at rest, less at speed, and
+// the D-pad ramps rather than jumping.
+void steering() {
+    using namespace x360;
+    auto lock = [](const Input &in) { return (int(in.steer) - 128) / 96.f; };
+    Controls c;
+    c.set_smooth(true);
+    Pad half; half.lx = 16384;
+    float first = lock(c.sample(half)), settled = first;
+    for (int i = 0; i < 120; ++i) settled = lock(c.sample(half));
+    check(first > 0.f && first < settled, "smooth: a push eases in");
+    check(settled > 0.03f && settled < 0.08f, "smooth: half the stick, a small share of the lock");
+    Pad full; full.lx = 32767;
+    for (int i = 0; i < 120; ++i) settled = lock(c.sample(full));
+    check(settled > 0.97f, "smooth: the end of the travel, full lock at rest");
+    c.set_speed(1.f);
+    for (int i = 0; i < 240; ++i) settled = lock(c.sample(full));
+    check(settled > 0.8f && settled < 0.9f, "smooth: less lock at speed");
+    c.set_speed(0.f);
+    Pad idle;
+    for (int i = 0; i < 120; ++i) settled = lock(c.sample(idle));
+    check(settled == 0.f, "smooth: back to centre");
+    Pad right; right.buttons = DpadRight;
+    const float tap = lock(c.sample(right));
+    check(tap > 0.f && tap < 0.1f, "smooth: the D-pad ramps");
+    c.set_range(1.f);
+    for (int i = 0; i < 120; ++i) settled = lock(c.sample(half));
+    check(settled > 0.08f && settled < 0.12f, "smooth: a wider range turns more for the same push");
+    c.set_smooth(false);
+    check(lock(c.sample(full)) == 1.f, "direct: the stick is the wheel");
+}
+
 // The single-cabinet EEPROM: the CRC the game checks (the factory EEPROM's own, 0x27f8, from the same function),
 // and the fields that make it single.
 void eeprom() {
@@ -131,6 +164,7 @@ int main() {
     controls();
     audio();
     eeprom();
+    steering();
     if (failures) std::fprintf(stderr, "xbox360_frontend: %d failures\n", failures);
     else std::printf("xbox360_frontend: all checks passed\n");
     return failures ? 1 : 0;

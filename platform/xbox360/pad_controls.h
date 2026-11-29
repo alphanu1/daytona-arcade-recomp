@@ -67,11 +67,36 @@ public:
                 return in;
             }
         }
-        float steer = stick(pad.lx, deadzone_);
-        if (pad.buttons & (DpadLeft | DpadRight))
-            steer = float(bool(pad.buttons & DpadRight)) - float(bool(pad.buttons & DpadLeft));
-        if (invert_) steer = -steer;
-        in.steer = uint8_t(std::lround(128.f + 96.f * steer));
+        float target = stick(pad.lx, deadzone_);
+        const bool dpad = pad.buttons & (DpadLeft | DpadRight);
+        if (dpad) target = float(bool(pad.buttons & DpadRight)) - float(bool(pad.buttons & DpadLeft));
+        if (invert_) target = -target;
+        if (smooth_) {
+            // The desktop's gamepad steering fix (src/app/controls.cpp, docs/gamepad-steering.md): the game turns
+            // the car from the wheel's position as it is, at every speed, and on the cabinet only the heavy wheel
+            // limits how far a hand turns it. So most of the stick's travel reaches only `range` of the lock (on a
+            // curve: small pushes turn little), the last 15% opens up to full lock, the lock shrinks a little with
+            // speed, and the wheel moves toward where the stick says over a few frames rather than at once.
+            constexpr float kSpeedCut = 0.45f, kSmooth = 0.18f, kExpo = 2.6f;
+            const float v = std::clamp(speed_, 0.f, 1.2f);
+            const float speed_fac = 1.f / (1.f + kSpeedCut * v * v);
+            if (dpad) {
+                // The D-pad as a push on the wheel: full lock is reached over about 16 frames, back in 12.
+                const float t = target * std::sqrt(speed_fac);
+                const bool out = t * steer_ >= 0.f && std::fabs(t) > std::fabs(steer_);
+                const float rate = out ? 0.06f : 0.08f;
+                steer_ += std::clamp(t - steer_, -rate, rate);
+            } else {
+                const float a = std::fabs(target);
+                const float u = std::clamp((a - 0.85f) / 0.15f, 0.f, 1.f);
+                const float curved =
+                    std::copysign(range_ * std::pow(a, kExpo) + (1.f - range_) * u * u * (3.f - 2.f * u), target);
+                steer_ += (curved * std::sqrt(speed_fac) - steer_) * kSmooth * speed_fac;
+            }
+        } else {
+            steer_ = target;
+        }
+        in.steer = uint8_t(std::lround(128.f + 96.f * std::clamp(steer_, -1.f, 1.f)));
         in.accel = uint8_t(std::lround(32.f + 192.f * trigger(pad.right_trigger)));
         in.brake = uint8_t(std::lround(32.f + 192.f * trigger(pad.left_trigger)));
         // Shift on presses only, however many board frames run per sample.
@@ -96,6 +121,14 @@ public:
     void set_deadzone(float value) { deadzone_ = std::clamp(value, 0.f, 0.5f); }
     float deadzone() const { return deadzone_; }
     void set_invert(bool value) { invert_ = value; }
+    // Steering feel: smooth (the curve and easing above) or direct (the stick is the wheel, as before).
+    void set_smooth(bool value) { smooth_ = value; }
+    bool smooth() const { return smooth_; }
+    // Smooth: the share of full lock most of the stick's travel reaches, 0.3 to 1 (the desktop's 0.6).
+    void set_range(float value) { range_ = std::clamp(value, 0.3f, 1.f); }
+    float range() const { return range_; }
+    // The car's speed for the next samples, 0 at rest, 1 at about 215 km/h (0 when unknown).
+    void set_speed(float value) { speed_ = value; }
     bool invert() const { return invert_; }
 
 private:
@@ -105,7 +138,7 @@ private:
     }
     uint32_t held_ = 0;
     int gear_ = 1;
-    float deadzone_ = 0.15f;
-    bool invert_ = false, back_used_ = false;
+    float deadzone_ = 0.15f, range_ = 0.6f, speed_ = 0.f, steer_ = 0.f;
+    bool invert_ = false, back_used_ = false, smooth_ = false;
 };
 } // namespace x360
