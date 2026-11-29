@@ -13,6 +13,11 @@
 //   1 3 5 4 2  the 3D layer's other bands (rt::RasterPool), as many as the
 //      menu's 3D THREADS asks for, the busy threads' cores last
 //
+// RENDERER: CPU draws the 3D layer exactly, as the arcade's (rt::Raster, in
+// bands on the threads above); GPU hands the polygons to Xenos instead
+// (gpu/model2_xenos.h): the System 24 layers behind and in front stay the
+// CPU's, the polygons go between them.
+//
 // Files are beside the .xex, on game: (the folder it was started from):
 //   daytona93.zip (or roms/daytona93.zip)  the ROM set, as MAME names it
 //   save/<set>/                              the settings EEPROM, backup RAM, frontend settings
@@ -20,6 +25,7 @@
 #include "audio_mixer.h"
 #include "pad_controls.h"
 #include "video_xenos.h"
+#include "gpu/model2_xenos.h"
 #include "controls.h" // platform/vita: its FrameClock paces the board to real time
 
 #include "runtime/game_loop.h"
@@ -132,8 +138,9 @@ struct Settings {
     uint8_t volume = 100;                                     // percent
     uint8_t raster_threads = 5;                               // the 3D layer's threads, 1..kMaxRasterThreads
     uint8_t frame_skip = 0;                                   // board frames not drawn after each drawn one, 0..2
+    uint8_t renderer = 0;                                     // the 3D layer: 0 the CPU's (exact), 1 the GPU's
 };
-static_assert(sizeof(Settings) == 7);
+static_assert(sizeof(Settings) == 8);
 
 x360::Pad read_pad(bool &connected) {
     INPUT_STATE state{};
@@ -273,6 +280,7 @@ public:
         settings_.volume = std::min<uint8_t>(settings_.volume, 100);
         settings_.raster_threads = uint8_t(std::clamp(int(settings_.raster_threads), 1, kMaxRasterThreads));
         settings_.frame_skip = std::min<uint8_t>(settings_.frame_skip, 2);
+        settings_.renderer = std::min<uint8_t>(settings_.renderer, 1);
         apply_settings();
         if (!audio_.open()) status_ = "No sound: the audio driver could not be opened.";
         rom_ = find_rom();
@@ -289,15 +297,21 @@ public:
     std::string run();
 
 private:
-    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Threads, Skip, Steering, DeadZone, Quit, Items };
+    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Renderer, Threads, Skip, Steering, DeadZone, Quit,
+                Items };
 
     void apply_settings() {
         mixer_.set_gain(settings_.muted ? 0.f : float(settings_.volume) / 100.f);
         controls_.set_invert(settings_.invert != 0);
         controls_.set_deadzone(float(settings_.deadzone) / 100.f);
+        if (settings_.renderer && !gpu_.is_open() && !gpu_.open()) {
+            settings_.renderer = 0;
+            status_ = "The GPU renderer could not start (see the log): the CPU draws the 3D.";
+        }
         if (game_) {
             game_->set_frame_skip(settings_.frame_skip);
             auto &video = game_->board().video();
+            video.set_external_3d(settings_.renderer != 0);
             if (video.raster_threads() != settings_.raster_threads)
                 video.set_raster_threads(settings_.raster_threads, [](int worker) {
                     xsdk_thread_move(kRasterThreads[size_t(worker - 1) % std::size(kRasterThreads)]);
@@ -341,6 +355,7 @@ private:
     x360::Controls controls_;
     std::unique_ptr<rt::GameLoop> game_;
     std::unique_ptr<SoundWorker> sound_;
+    x360::Model2Xenos gpu_; // the GPU renderer, opened when first chosen
     std::vector<uint8_t> saved_eeprom_, saved_backup_;
     std::string rom_, status_;
     vita::FrameClock clock_{rt::GameLoop::kFrameHz, 1};
@@ -365,6 +380,7 @@ bool App::start_game() {
     try {
         auto images = rt::import_rom_set(rom_);
         game_ = std::make_unique<rt::GameLoop>(std::move(images));
+        gpu_.reset(); // a new game's textures
         load_saved("ioboard_eeprom.bin", game_->board().io().eeprom);
         load_saved("backup_ram.bin", game_->board().backup_ram());
         saved_eeprom_.assign(game_->board().io().eeprom.begin(), game_->board().io().eeprom.end());
@@ -412,6 +428,7 @@ void App::menu_input(uint32_t pressed) {
         break;
     case Sound: settings_.muted ^= 1; apply_settings(); save_settings(); break;
     case Filter: settings_.sharp ^= 1; save_settings(); break;
+    case Renderer: settings_.renderer ^= 1; apply_settings(); save_settings(); break;
     case Steering: settings_.invert ^= 1; apply_settings(); save_settings(); break;
     case Volume: case DeadZone: case Threads: case Skip: break;
     case Quit: quit_ = true; break;
@@ -431,7 +448,7 @@ void App::draw_menu() {
     static const char *const skips[] = {"DRAW: EVERY FRAME", "DRAW: EVERY 2ND FRAME", "DRAW: EVERY 3RD FRAME"};
     const char *labels[Items] = {game_ ? "RESUME GAME" : "START GAME", "RESET GAME", "TEST SWITCH", "SERVICE COIN",
         settings_.muted ? "SOUND: MUTED" : "SOUND: ON", volume, settings_.sharp ? "PICTURE: SHARP" : "PICTURE: SMOOTH",
-        threads, skips[settings_.frame_skip], settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL", deadzone,
+        settings_.renderer ? "RENDERER: GPU" : "RENDERER: CPU (EXACT)", threads, skips[settings_.frame_skip], settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL", deadzone,
         "SAVE AND QUIT"};
     for (int i = 0; i < Items; ++i) {
         const std::string line = std::string(i == selection_ ? "> " : "  ") + labels[i];
@@ -514,10 +531,21 @@ std::string App::run() {
         if (menu_) {
             draw_menu();
         } else if (game_) {
-            const auto &screen = game_->screen();
             const uint64_t before_upload = now_us();
-            x360_video_screen(screen.data(), uint32_t(game_->screen_width()), rt::GameLoop::kHeight,
-                              uint32_t(game_->screen_width()), settings_.sharp == 0);
+            const auto &video = game_->board().video();
+            if (video.external_3d() && gpu_.is_open()) {
+                // The back layer, the polygons, then the front layer (Video's external 3D: rt::Video::W wide).
+                const auto &back = video.background_layer(), &front = video.foreground_layer();
+                const uint32_t w = uint32_t(back.size() / rt::GameLoop::kHeight);
+                x360_video_layer(0, back.data(), w, rt::GameLoop::kHeight, w, settings_.sharp == 0, false);
+                gpu_.draw(video);
+                const uint32_t fw = uint32_t(front.size() / rt::GameLoop::kHeight);
+                x360_video_layer(1, front.data(), fw, rt::GameLoop::kHeight, fw, settings_.sharp == 0, true);
+            } else {
+                const auto &screen = game_->screen();
+                x360_video_screen(screen.data(), uint32_t(game_->screen_width()), rt::GameLoop::kHeight,
+                                  uint32_t(game_->screen_width()), settings_.sharp == 0);
+            }
             perf_sum_.upload += now_us() - before_upload;
             ++perf_sum_.presents;
             if (!connected) x360_video_text(40, 40, 2, kGold, "CONNECT CONTROLLER 1");
@@ -533,16 +561,33 @@ std::string App::run() {
             if (game_ && !menu_) {
                 const Perf &q = perf_sum_;
                 const double n = q.frames ? double(q.frames) : 1.0, m = q.presents ? double(q.presents) : 1.0;
+                const bool gpu = game_->board().video().external_3d();
                 xsdk_log_write("perf: %s; ms per game frame: total %.1f = i960+TGP %.1f + geometry %.1f + video %.1f "
                                "(tiles %.1f, 3D %.1f on %d threads, composite %.1f) + sound wait %.1f; per shown "
-                               "frame: upload %.1f, display wait %.1f; draw every %d",
+                               "frame: upload %.1f, display wait %.1f; draw every %d; renderer %s",
                                perf_, q.total / n / 1e3, q.core / n / 1e3, q.geometry / n / 1e3, q.video / n / 1e3,
                                q.tiles / n / 1e3, q.raster / n / 1e3, game_->board().video().raster_threads(),
                                q.composite / n / 1e3, q.sound_wait / n / 1e3, q.upload / m / 1e3,
-                               q.display_wait / m / 1e3, settings_.frame_skip + 1);
-                std::snprintf(perf_, sizeof perf_, "%.1f fps (57.5)  3D %.1f ms on %d threads  frame %.1f ms  "
-                              "%u sound gaps", frames_ / seconds, q.raster / n / 1e3,
-                              game_->board().video().raster_threads(), q.total / n / 1e3, mixer_.underruns());
+                               q.display_wait / m / 1e3, settings_.frame_skip + 1, gpu ? "GPU" : "CPU");
+                if (gpu) {
+                    // The GPU renderer's CPU side, per shown frame (inside upload above), and what its frame held.
+                    const auto &g = gpu_.stats();
+                    const auto &f = gpu_.frame().stats();
+                    xsdk_log_write("gpu: per shown frame: build %.2f ms, writes %.2f ms; last frame %u polygons "
+                                   "(%u drawn), %u batches, %u palette rows, %zu sources; %u textures made, %u pool "
+                                   "restarts, %u triangles dropped",
+                                   double(g.build_us) / m / 1e3, double(g.upload_us) / m / 1e3, f.polys_in, f.polys_out,
+                                   f.batches, f.palette_rows, gpu_.frame().source_count(), g.uploaded_sources,
+                                   g.pool_resets, g.dropped_triangles);
+                    gpu_.clear_timing();
+                    std::snprintf(perf_, sizeof perf_, "%.1f fps (57.5)  GPU 3D: CPU side %.1f ms  frame %.1f ms  "
+                                  "%u sound gaps", frames_ / seconds, double(g.build_us + g.upload_us) / m / 1e3,
+                                  q.total / n / 1e3, mixer_.underruns());
+                } else {
+                    std::snprintf(perf_, sizeof perf_, "%.1f fps (57.5)  3D %.1f ms on %d threads  frame %.1f ms  "
+                                  "%u sound gaps", frames_ / seconds, q.raster / n / 1e3,
+                                  game_->board().video().raster_threads(), q.total / n / 1e3, mixer_.underruns());
+                }
             }
             perf_sum_ = {};
             frames_ = presents_ = 0;

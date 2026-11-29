@@ -1,6 +1,7 @@
 // The display through xsdk's GPU layer (video_xenos.h). One frame:
 //   xsdk_present_begin (waits for a front buffer to come off screen)
-//   the screen texture's quad, then the text, into eDRAM
+//   the screen texture's quad (or, with the GPU renderer, the back layer's, the polygons (gpu/model2_xenos.cpp),
+//   then the front layer's), then the text, into eDRAM
 //   xsdk_gpu_resolve into the front buffer (eDRAM cleared for the next frame)
 //   xsdk_present_end (shown at a vblank)
 // as xsdk's samples/cube and samples/hello do (docs/GUIDE.md, "A title's life"). Two screen textures take
@@ -31,7 +32,8 @@ enum {
 	SWAP_INTERVAL = 1,
 	// The Guide's first opening held a frame up 2.7 s (xsdk docs/HARDWARE.md, "The Guide, milestone 37").
 	BEGIN_TIMEOUT_MS = 5000,
-	TEXTURES = 2,
+	TEXTURES = 2, // a layer's, taking turns
+	LAYERS = 2,   // the screen or back layer, and the front layer
 	VERTEX_FLOATS = 4, // x, y, u, v
 	VERTICES = 4,      // a triangle strip
 	STRIDE_BYTES = VERTEX_FLOATS * 4,
@@ -51,10 +53,10 @@ static const XsdkVertexElement layout[] = {
 static struct {
 	bool gpu, present, text, shaders;
 	uint32_t width, height, address;
-	XsdkShader vertex, pixel;
+	XsdkShader vertex, pixel, see_through;
 	XsdkSamplerState smooth, sharp;
-	XsdkTexture textures[TEXTURES];
-	uint32_t next, quad_width, quad_height;
+	XsdkTexture textures[LAYERS][TEXTURES];
+	uint32_t next[LAYERS], quad_width, quad_height;
 	volatile uint32_t *quads;
 	uint32_t *staging; // TEXTURE_WIDTH x TEXTURE_HEIGHT, CPU memory
 } v;
@@ -94,6 +96,8 @@ bool x360_video_open(uint32_t *width, uint32_t *height)
 	if (NT_SUCCESS(status))
 		status = xsdk_shader_load(&v.pixel, blit_frag.container, blit_frag.container_bytes);
 	if (NT_SUCCESS(status))
+		status = xsdk_shader_load(&v.see_through, layer_frag.container, layer_frag.container_bytes);
+	if (NT_SUCCESS(status))
 		status = xsdk_shader_set_vertex_layout(
 			&v.vertex, layout, sizeof layout / sizeof layout[0], (const uint32_t[]){ STRIDE_BYTES });
 	if (!NT_SUCCESS(status)) {
@@ -113,13 +117,17 @@ bool x360_video_open(uint32_t *width, uint32_t *height)
 		xsdk_log_write("video: out of memory for the screen");
 		return false;
 	}
-	for (uint32_t i = 0; i < TEXTURES; i++) {
-		status = xsdk_texture_create(&v.textures[i], XSDK_FORMAT_A8R8G8B8, TEXTURE_WIDTH, TEXTURE_HEIGHT, 1, true);
-		if (!NT_SUCCESS(status)) {
-			xsdk_log_write("video: xsdk_texture_create failed: 0x%08X", (unsigned)status);
-			return false;
+	for (uint32_t layer = 0; layer < LAYERS; layer++)
+		for (uint32_t i = 0; i < TEXTURES; i++) {
+			status = xsdk_texture_create(
+				&v.textures[layer][i], XSDK_FORMAT_A8R8G8B8, TEXTURE_WIDTH, TEXTURE_HEIGHT, 1, true);
+			if (!NT_SUCCESS(status)) {
+				xsdk_log_write("video: xsdk_texture_create failed: 0x%08X", (unsigned)status);
+				return false;
+			}
 		}
-	}
+	// The resolves clear depth to 0: the GPU renderer's polygons test GREATER_EQUAL, larger in front.
+	xsdk_gpu_set_depth_clear(0.0f, 0);
 	xsdk_log_write("video: the display is %ux%u", (unsigned)v.width, (unsigned)v.height);
 	*width = v.width;
 	*height = v.height;
@@ -128,9 +136,10 @@ bool x360_video_open(uint32_t *width, uint32_t *height)
 
 static void free_textures(void)
 {
-	for (uint32_t i = 0; i < TEXTURES; i++)
-		if (v.textures[i].texels)
-			xsdk_texture_free(&v.textures[i]);
+	for (uint32_t layer = 0; layer < LAYERS; layer++)
+		for (uint32_t i = 0; i < TEXTURES; i++)
+			if (v.textures[layer][i].texels)
+				xsdk_texture_free(&v.textures[layer][i]);
 	memset(v.textures, 0, sizeof v.textures);
 	free(v.staging);
 	v.staging = NULL;
@@ -146,6 +155,7 @@ void x360_video_close(void)
 	if (v.shaders) {
 		xsdk_shader_free(&v.vertex);
 		xsdk_shader_free(&v.pixel);
+		xsdk_shader_free(&v.see_through);
 	}
 	if (v.text)
 		xsdk_text_close();
@@ -189,23 +199,30 @@ static void fit_quad(uint32_t width, uint32_t height)
 	v.quad_height = height;
 }
 
-void x360_video_screen(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, bool smooth)
+void x360_video_layer(uint32_t layer, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride,
+	bool smooth, bool see_through)
 {
-	if (!width || !height || width > TEXTURE_WIDTH || height > TEXTURE_HEIGHT)
+	if (layer >= LAYERS || !width || !height || width > TEXTURE_WIDTH || height > TEXTURE_HEIGHT)
 		return;
 	fit_quad(width, height);
-	XsdkTexture *const texture = &v.textures[v.next];
-	v.next = (v.next + 1) % TEXTURES;
+	XsdkTexture *const texture = &v.textures[layer][v.next[layer]];
+	v.next[layer] = (v.next[layer] + 1) % TEXTURES;
 	for (uint32_t y = 0; y < height; y++)
 		memcpy(&v.staging[(size_t)y * TEXTURE_WIDTH], &pixels[(size_t)y * stride], (size_t)width * 4);
 	xsdk_texture_upload_rows(texture, 0, 0, height, v.staging, TEXTURE_WIDTH * 4);
 	xsdk_gpu_invalidate(texture->address, texture->size_bytes);
-	xsdk_gpu_set_shaders(&v.vertex, &v.pixel);
+	xsdk_gpu_set_shaders(&v.vertex, see_through ? &v.see_through : &v.pixel);
 	xsdk_built_shader_set_literals(&blit_vert);
-	xsdk_built_shader_set_literals(&blit_frag);
-	xsdk_gpu_set_texture(BLIT_FRAG_SAMPLER_0_0, texture, smooth ? &v.smooth : &v.sharp);
+	xsdk_built_shader_set_literals(see_through ? &layer_frag : &blit_frag);
+	xsdk_gpu_set_texture(see_through ? LAYER_FRAG_SAMPLER_0_0 : BLIT_FRAG_SAMPLER_0_0, texture,
+		smooth ? &v.smooth : &v.sharp);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(v.quads), QUAD_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, VERTICES);
+}
+
+void x360_video_screen(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, bool smooth)
+{
+	x360_video_layer(0, pixels, width, height, stride, smooth, false);
 }
 
 void x360_video_text(int32_t x, int32_t y, uint32_t scale, uint32_t argb, const char *utf8)

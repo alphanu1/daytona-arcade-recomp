@@ -109,14 +109,18 @@ if(DAYTONA_X360_RENDER_OPT)
     target_compile_definitions(x360_runtime PUBLIC M2_VITA_RENDER_OPT=1) # changes Video/Raster layouts: PUBLIC
 endif()
 
-# The frontend: the C++ main loop, and the GPU in C (xsdk's generated shader header is C).
-set(FRONTEND_SOURCES main.cpp video_xenos.c)
+# The frontend: the C++ main loop, the display in C, and the GPU renderer (gpu/: the frame, ROM-free and
+# host-tested, then its xsdk side).
+set(FRONTEND_SOURCES main.cpp video_xenos.c gpu/model2_frame.cpp gpu/model2_xenos.cpp)
+set(FRONTEND_SHADERS shaders/blit.vert shaders/blit.frag shaders/layer.frag shaders/model2.vert
+    shaders/model2_flat.frag shaders/model2_flat_checker.frag shaders/model2_model.frag shaders/model2_alpha.frag
+    shaders/model2_checker.frag)
 set(FRONTEND_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${DAYTONA_ROOT}/platform/vita")
 if(DAYTONA_X360_COMPILE_CHECK)
     add_library(daytona_x360_frontend OBJECT ${FRONTEND_SOURCES})
     target_include_directories(daytona_x360_frontend PRIVATE ${FRONTEND_INCLUDES})
     target_link_libraries(daytona_x360_frontend PRIVATE x360_runtime)
-    xsdk_add_shaders(daytona_x360_frontend shaders/blit.vert shaders/blit.frag)
+    xsdk_add_shaders(daytona_x360_frontend ${FRONTEND_SHADERS})
     # The shaders' header is named after the target.
     target_compile_definitions(daytona_x360_frontend PRIVATE DAYTONA_SHADERS_HEADER="daytona_x360_frontend_shaders.h")
     message(STATUS "ROM-free COMPILE CHECK only: no linked game or .xex will be produced")
@@ -131,7 +135,7 @@ else()
     target_include_directories(default PRIVATE ${FRONTEND_INCLUDES})
     target_link_libraries(default PRIVATE x360_runtime)
     target_link_options(default PRIVATE -Wl,--gc-sections)
-    xsdk_add_shaders(default shaders/blit.vert shaders/blit.frag)
+    xsdk_add_shaders(default ${FRONTEND_SHADERS})
     target_compile_definitions(default PRIVATE DAYTONA_SHADERS_HEADER="default_shaders.h")
     xsdk_add_xex(default TITLE_ID ${DAYTONA_X360_TITLE_ID} NAME "${DAYTONA_X360_NAME}" VERSION ${DAYTONA_X360_VERSION})
 endif()

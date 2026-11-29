@@ -1,0 +1,110 @@
+// x360gpucheck: the Xbox 360 GPU renderer's frames (platform/xbox360/gpu/
+// model2_frame) against the CPU renderer's, on the real game: runs it headless
+// as m2run does and, every N frames, draws that frame's polygons both ways at
+// the native 496x384 (the GPU's through the software model model2_reference)
+// and reports how many pixels differ. --dump DIR writes the pairs side by side
+// (CPU left, GPU right) as .ppm.
+//
+//   x360gpucheck IMAGES_DIR FRAMES [--every N] [--from F] [--inputs FILE] [--nvram DIR] [--dump DIR]
+
+#include "gpu/model2_frame.h"
+#include "gpu/model2_reference.h"
+#include "runtime/game_loop.h"
+#include "runtime/raster.h"
+#include "../common/input_script.h"
+#include "../common/nvram.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+int main(int argc, char **argv) {
+    if (argc < 3) {
+        std::fprintf(stderr, "usage: x360gpucheck IMAGES_DIR FRAMES [--every N] [--from F] [--inputs FILE] "
+                             "[--nvram DIR] [--dump DIR]\n");
+        return 2;
+    }
+    const std::string dir = argv[1];
+    const uint64_t frames = std::strtoull(argv[2], nullptr, 10);
+    uint64_t every = 60, from = 0;
+    std::string inputs, nvram, dump;
+    for (int i = 3; i + 1 < argc; i += 2) {
+        if (!std::strcmp(argv[i], "--every")) every = std::max<uint64_t>(1, std::strtoull(argv[i + 1], nullptr, 10));
+        else if (!std::strcmp(argv[i], "--from")) from = std::strtoull(argv[i + 1], nullptr, 10);
+        else if (!std::strcmp(argv[i], "--inputs")) inputs = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--nvram")) nvram = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--dump")) dump = argv[i + 1];
+    }
+    try {
+        rt::GameLoop game(dir);
+        if (!nvram.empty()) tools::load_nvram(game, nvram);
+        tools::Script script;
+        if (!inputs.empty()) script.load(inputs);
+        x360::Model2Frame frame;
+        frame.set_viewport({1.0f, 0.0f, 0.0f, float(rt::Video::W), float(rt::Video::H)});
+        x360::Model2Reference gpu;
+        rt::Raster cpu;
+        std::vector<uint32_t> pixels;
+        double worst = 0, sum = 0;
+        unsigned checked = 0;
+        for (uint64_t f = 0; f < frames; ++f) {
+            game.run_frame(script.at(game.board().frame()));
+            const rt::Video &video = game.board().video();
+            if (f < from || (f - from) % every) {
+                frame.build(video); // keeps the texture cache as the console's does
+                continue;
+            }
+            const auto &polys = video.gpu_polys();
+            cpu.render(polys, video.gpu_windows(), video.gpu_mem(), video.crtc_x(), video.crtc_y(), video.render_x(),
+                       video.render_y(), 0, rt::Video::W - 1, 0, rt::Video::H - 1);
+            frame.build(video);
+            for (int pass = 0; pass < 64 && frame.stats().deferred_sources; ++pass) frame.build(video);
+            pixels.assign(size_t(rt::Video::W) * rt::Video::H, 0);
+            gpu.draw(frame, pixels, rt::Video::W, rt::Video::H);
+            unsigned drawn = 0, over = 0;
+            for (int y = 0; y < rt::Video::H; ++y)
+                for (int x = 0; x < rt::Video::W; ++x) {
+                    const uint32_t a = cpu.pixels()[size_t(y) * size_t(cpu.stride()) + size_t(x)] & 0xffffffu;
+                    const uint32_t b = pixels[size_t(y) * rt::Video::W + size_t(x)];
+                    if (!a && !gpu.covered()[size_t(y) * rt::Video::W + size_t(x)]) continue;
+                    ++drawn;
+                    int d = 0;
+                    for (int s = 0; s < 24; s += 8) d = std::max(d, std::abs(int((a >> s) & 255) - int((b >> s) & 255)));
+                    over += d > 24;
+                }
+            const double share = drawn ? double(over) / drawn : 0.0;
+            worst = std::max(worst, share);
+            sum += share;
+            ++checked;
+            const auto &st = frame.stats();
+            std::printf("frame %llu: %u polygons, %u drawn, %u batches, %u palette rows, %zu sources; %.2f%% of %u "
+                        "pixels differ\n",
+                        (unsigned long long)f, st.polys_in, st.polys_out, st.batches, st.palette_rows,
+                        frame.source_count(), share * 100.0, drawn);
+            if (!dump.empty()) {
+                const std::string path = dump + "/frame" + std::to_string(f) + ".ppm";
+                if (FILE *out = std::fopen(path.c_str(), "wb")) {
+                    std::fprintf(out, "P6 %d %d 255\n", rt::Video::W * 2, rt::Video::H);
+                    for (int y = 0; y < rt::Video::H; ++y)
+                        for (int half = 0; half < 2; ++half)
+                            for (int x = 0; x < rt::Video::W; ++x) {
+                                const uint32_t c = half ? pixels[size_t(y) * rt::Video::W + size_t(x)]
+                                                        : cpu.pixels()[size_t(y) * size_t(cpu.stride()) + size_t(x)];
+                                const unsigned char rgb[3] = {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c)};
+                                std::fwrite(rgb, 1, 3, out);
+                            }
+                    std::fclose(out);
+                }
+            }
+        }
+        std::printf("x360gpucheck: %u frames checked, pixels differing by more than 24: mean %.2f%%, worst %.2f%%\n",
+                    checked, checked ? sum / checked * 100.0 : 0.0, worst * 100.0);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "x360gpucheck: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}
