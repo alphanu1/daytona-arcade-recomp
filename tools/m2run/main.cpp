@@ -7,6 +7,7 @@
 //         [--dump-from FRAME] [--native-audio-check] [--nvram DIR] [--save-nvram DIR]
 //         [--link-listen PORT --link-next HOST:PORT [--link-sync]]
 //         [--draw-budget N] [--draw-order-only] [--original-selection] [--scenery-log FILE]
+//         [--raster-threads N] [--profile FROM]
 //
 // --draw-budget is an override independent of --draw-distance:
 // 0 uses Automatic; e.g. --draw-distance 1 --draw-budget 5000 widens
@@ -27,6 +28,10 @@
 // stops the run with its frame and that frame's command bytes.
 // --aspect widens the screen (the widescreen enhancement, e.g. 16:9); dumps
 // are then wider than 496 (the width is printed).
+// --raster-threads N draws the 3D layer in N horizontal bands on N threads
+// (rt::RasterPool): the same pixels, for checking that against 1.
+// --profile FROM prints the average time per frame of each stage (i960 and
+// TGP, geometry, video and its parts, sound) over the frames from FROM on.
 // --wav writes the sound board's output (YM3438 + both MultiPCMs, mixed at
 // 48 kHz, 16-bit stereo).
 //
@@ -101,7 +106,8 @@ int main(int argc, char **argv) {
     bool link_sync = false, native_check = false;
     uint64_t every = 0, dump_from = 0;
     double aspect = 0;
-    int frame_skip = 0;
+    int frame_skip = 0, raster_threads = 1;
+    int64_t profile_from = -1;
     bool hud_edges = false, stretch_backdrop = false, original_selection = false;
     uint32_t draw_budget = 0;
     for (int i = 3; i < argc; i++) {
@@ -138,6 +144,8 @@ int main(int argc, char **argv) {
         }
         else if (!std::strcmp(argv[i], "--scenery-log")) scenery_log_path = argv[i + 1];
         else if (!std::strcmp(argv[i], "--frame-skip")) frame_skip = std::atoi(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--raster-threads")) raster_threads = std::atoi(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--profile")) profile_from = std::atoll(argv[i + 1]);
         else if (!std::strcmp(argv[i], "--aspect")) {
             double w = 0, h = 0;
             if (std::sscanf(argv[i + 1], "%lf:%lf", &w, &h) == 2 && h > 0) aspect = w / h;
@@ -170,6 +178,17 @@ int main(int argc, char **argv) {
             game.board().set_link(link.get(), link_sync);
         }
         game.set_frame_skip(frame_skip);
+        game.board().video().set_raster_threads(raster_threads);
+        static const rt::FrameProfiler::Clock now_ns = []() -> uint64_t {
+            return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count());
+        };
+        if (profile_from >= 0) {
+            game.set_profile_clock(now_ns);
+            game.board().video().set_profile_clock(now_ns);
+        }
+        double prof[8] = {};
+        uint64_t prof_frames = 0;
         if (aspect > 0) {
             game.set_aspect(aspect);
             game.set_hud_edges(hud_edges);
@@ -183,6 +202,15 @@ int main(int argc, char **argv) {
         uint64_t drive_commands = 0, drive_kinds[16] = {}; // the force feedback drive board's commands, by type
         for (uint64_t f = 0; f < frames; f++) {
             game.run_frame(script.at(game.board().frame()));
+            if (profile_from >= 0 && f >= uint64_t(profile_from)) {
+                const auto &p = game.last_profile();
+                const auto &v = game.board().video().last_profile();
+                const double parts[8] = {double(p.total), double(p.core()), double(p.geometry), double(p.video),
+                                         double(v.tile_cache + v.tile_draw), double(v.raster), double(v.composite),
+                                         double(p.sound)};
+                for (int k = 0; k < 8; ++k) prof[k] += parts[k];
+                ++prof_frames;
+            }
             for (uint8_t c : std::exchange(game.board().io().drive_commands, {})) ++drive_commands, ++drive_kinds[c >> 4];
             if (native) { // the app's native audio path, frame by frame
                 const auto bytes = game.board().take_sound_bytes();
@@ -229,6 +257,14 @@ int main(int argc, char **argv) {
                     game.frames(), game.instructions(), game.board().tgp().tgp_instructions(), game.interrupts(),
                     game.board().sound_bytes_total(), s, double(game.frames()) / s);
         std::printf("  last screen hash %016" PRIx64 "\n", game.board().video().screen_hash());
+        if (prof_frames) {
+            const double n = double(prof_frames) * 1000.0; // nanoseconds to microseconds per frame
+            std::printf("  profile, %" PRIu64 " frames from %" PRId64 ", us/frame: total %.0f, i960+TGP %.0f, "
+                        "geometry %.0f, video %.0f (tiles %.0f, 3D raster %.0f on %d thread%s, composite %.0f), sound %.0f\n",
+                        prof_frames, profile_from, prof[0] / n, prof[1] / n, prof[2] / n, prof[3] / n, prof[4] / n,
+                        prof[5] / n, raster_threads > 1 ? raster_threads : 1, raster_threads > 1 ? "s" : "",
+                        prof[6] / n, prof[7] / n);
+        }
         if (const rt::CommBoard *cb = game.board().comm_board()) {
             static const char *states[] = {"off (the game never started the board)", "waiting for the other cabinets", "up", "lost"};
             std::printf("  link: %s", states[int(cb->link())]);

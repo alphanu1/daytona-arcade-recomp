@@ -9,6 +9,9 @@
 // pixel rule as tilemap_t::draw with one scroll value).
 
 #include "runtime/video.h"
+#ifdef M2_RASTER_THREADS
+#include "runtime/raster_pool.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -948,8 +951,14 @@ void Video::screen_update(const std::vector<GeoPoly> &polys, int windows, const 
     }
     if (!render_done_ && !polys.empty()) {
         before = ticks();
-        raster_.render(polys, windows, mem, crtc_x_ + margin_, crtc_y_, render_x_ + margin_, render_y_, 0,
-                       width() - 1, 0, H - 1);
+#ifdef M2_RASTER_THREADS
+        if (raster_pool_)
+            raster_pool_->render(raster_, polys, windows, mem, crtc_x_ + margin_, crtc_y_, render_x_ + margin_,
+                                 render_y_, 0, width() - 1, 0, H - 1);
+        else
+#endif
+            raster_.render(polys, windows, mem, crtc_x_ + margin_, crtc_y_, render_x_ + margin_, render_y_, 0,
+                           width() - 1, 0, H - 1);
         profile_.raster = ticks() - before;
         if (margin_) { // widescreen: how much of the original screen the 3D layer covers
             size_t covered = 0;
@@ -1136,5 +1145,19 @@ uint64_t Video::screen_hash() const {
         }
     return h;
 }
+
+#ifdef M2_RASTER_THREADS
+void Video::set_raster_threads(int threads, std::function<void(int)> on_thread_start) {
+    raster_pool_.reset();
+    if (threads > 1) raster_pool_ = std::make_shared<RasterPool>(threads, std::move(on_thread_start));
+}
+
+int Video::raster_threads() const { return raster_pool_ ? raster_pool_->bands() : 1; }
+#else
+// Builds without M2_RASTER_THREADS (the Vita, the Dreamcast) draw on the calling thread only.
+void Video::set_raster_threads(int, std::function<void(int)>) {}
+
+int Video::raster_threads() const { return 1; }
+#endif
 
 } // namespace rt

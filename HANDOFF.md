@@ -1,5 +1,35 @@
 # Handoff
 
+## Xbox 360 speed: the 3D layer on several threads (2026-11-29)
+
+First console run (Revision A, BadUpdate, Aurora): 9-10 fps of 57.5. On the
+PC, through `race_basic.txt` from frame 4000 (`m2run --profile 4000`, the
+console's code and defines), a frame is 9.6 ms: 7.2 ms the CPU 3D raster,
+0.7 ms tiles, 0.4 compositing, 0.6 i960+TGP, 0.3 geometry, 0.5 sound. So the
+rasterizer is the frame. `rt::RasterPool` (`src/runtime/raster_pool.*`,
+`Video::set_raster_threads`, compiled where `M2_RASTER_THREADS` is defined:
+the main CMake runtime and the Xbox 360; the Vita's and Dreamcast's own
+builds leave it out) draws it on N threads: each `Raster` draws every polygon
+but only the rows of its interleaved 8-row strips (`Raster::render_band`; the
+scanline loops skip other rows after stepping their edges), then the strips
+are copied into the main raster. Each row is computed as before, so pixels
+are identical: `test_raster_pool` (random frames, 2/3/5/6 bands, also
+big-endian under qemu; a one-row copy bug fails it) and `m2run
+--raster-threads 6` against 1 (60 of 60 race frames). On the sandbox's 2
+cores, 2 threads take the raster from 7.6 to 4.6 ms: every thread repeats the
+per-polygon setup, so scaling is short of linear. The Xbox 360 frontend
+defaults to 5 bands (hardware threads 0, 1, 3, 5, 4; the sound board keeps 2)
+and logs a per-stage breakdown every two seconds; the menu sets 3D THREADS
+and DRAW every frame / 2nd / 3rd (`GameLoop::set_frame_skip`). Console
+numbers after this: not yet measured.
+
+Also fixed: `scripts/test_vita_renderer.py` (not in any workflow) had failed
+since `byte_order.h`: it copies raster.cpp into `namespace reference`, so the
+unqualified `le_word` call did not resolve; it is `::rt::le_word` now.
+`test_endian_parity`'s polygons were a few pixels wide (an extra /100); they
+now cover the screen, so its hash changed (CI compares PC and PowerPC runs,
+not a stored hash).
+
 ## Xbox 360 build and a byte-order-neutral runtime (2026-11-28)
 
 New target `platform/xbox360`: an xsdk `.xex` (xenosworks/xsdk, MIT, pinned in
