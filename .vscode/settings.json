@@ -5,6 +5,7 @@
         "extern/aicaflow",
         "extern/aicaflow/dependencies/AICAforge",
         "extern/aicaflow/dependencies/AICAforge/dependencies/AICAflow",
-        "extern/endjinn"
+        "extern/endjinn",
+        "extern/xsdk"
     ]
 }

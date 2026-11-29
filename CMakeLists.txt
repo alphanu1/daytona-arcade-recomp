@@ -51,7 +51,7 @@ target_compile_definitions(softfloat PRIVATE
     SOFTFLOAT_ROUND_ODD ${SOFTFLOAT_INLINE} SOFTFLOAT_FAST_DIV32TO16 SOFTFLOAT_FAST_DIV64TO32)
 # FAST_INT64 selects the by-value extF80 API and LITTLEENDIAN the field order of
 # extFloat80_t in the public headers, so users must see both (a mismatch silently
-# swaps signExp and signif across the call boundary). Little-endian hosts only.
+# swaps signExp and signif across the call boundary).
 # Rounding mode and flags are globals in SoftFloat: make them per thread.
 # C++ users get __thread, not thread_local: on macOS an extern thread_local is
 # reached through a C++ wrapper function the C definitions never emit. MSVC and
@@ -64,7 +64,13 @@ else()
     set(SOFTFLOAT_TLS_C _Thread_local)
     set(SOFTFLOAT_TLS_CXX __thread)
 endif()
-target_compile_definitions(softfloat PUBLIC SOFTFLOAT_FAST_INT64 LITTLEENDIAN=1
+# Big-endian hosts (the Xbox 360's PowerPC, cross-built tests) leave
+# LITTLEENDIAN out, as SoftFloat's own big-endian configuration does.
+set(SOFTFLOAT_ENDIAN LITTLEENDIAN=1)
+if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    set(SOFTFLOAT_ENDIAN)
+endif()
+target_compile_definitions(softfloat PUBLIC SOFTFLOAT_FAST_INT64 ${SOFTFLOAT_ENDIAN}
     $<$<COMPILE_LANGUAGE:C>:THREAD_LOCAL=${SOFTFLOAT_TLS_C}>
     $<$<COMPILE_LANGUAGE:CXX>:THREAD_LOCAL=${SOFTFLOAT_TLS_CXX}>)
 set_target_properties(softfloat PROPERTIES C_STANDARD 11)
@@ -182,7 +188,10 @@ target_link_libraries(m2sndrecomp PRIVATE m68k)
 # and the app's own code. Built whenever SDL is there, ROM set or not, so CI
 # compiles all of it; the daytona executable itself also needs the generated
 # game code (below).
-if(EXISTS ${CMAKE_SOURCE_DIR}/extern/sdl3/CMakeLists.txt)
+# M2_DESKTOP_APP=OFF builds the runtime, the tools and the ROM-free tests
+# without SDL: the big-endian test build (platform/xbox360) uses it.
+option(M2_DESKTOP_APP "Build the SDL app when extern/sdl3 is there" ON)
+if(M2_DESKTOP_APP AND EXISTS ${CMAKE_SOURCE_DIR}/extern/sdl3/CMakeLists.txt)
     if(ANDROID)
         # SDLActivity loads libSDL3.so before the game's libmain.so.
         set(M2_SDL_TARGET SDL3::SDL3-shared)
@@ -424,6 +433,35 @@ add_executable(test_comm_board tests/test_comm_board.cpp src/runtime/comm_board.
 target_include_directories(test_comm_board PRIVATE src)
 add_test(NAME comm_board COMMAND test_comm_board)
 
+# Byte-order neutrality of the runtime (no ROM): the board, the CPU renderer,
+# the geometrizer's and the TGP's ROM words. Built twice: as the desktop builds
+# the runtime, and with the fast paths and renderer the console builds use
+# (platform/xbox360). Each prints a hash, which the Xbox 360 workflow compares
+# between the PC and big-endian PowerPC under qemu.
+set(M2_PARITY_RUNTIME src/runtime/cpu.cpp src/runtime/tgp.cpp src/runtime/m2_tgp_board.cpp src/runtime/geo.cpp
+    src/runtime/raster.cpp src/runtime/video.cpp src/runtime/m2_board.cpp src/runtime/lockstep.cpp
+    src/runtime/enhance.cpp src/runtime/comm_board.cpp)
+add_executable(test_endian_parity tests/test_endian_parity.cpp)
+target_link_libraries(test_endian_parity PRIVATE runtime)
+add_test(NAME endian_parity COMMAND test_endian_parity)
+add_executable(test_endian_parity_fast tests/test_endian_parity.cpp ${M2_PARITY_RUNTIME})
+target_include_directories(test_endian_parity_fast PRIVATE src)
+target_link_libraries(test_endian_parity_fast PRIVATE trace i960)
+target_compile_definitions(test_endian_parity_fast PRIVATE M2_ROMSET="daytona93" M2_FAST_GEN=1 M2_FAST_BUS=1
+    M2_FAST_TGP=1 M2_FAST_CPU=1 M2_FAST_GEO=1 M2_VITA_RENDER_OPT=1)
+if(NOT MSVC)
+    target_compile_options(test_endian_parity_fast PRIVATE -Wno-unused-parameter -Wno-sign-compare
+        -Wno-unused-but-set-variable -Wno-attributes)
+endif()
+add_test(NAME endian_parity_fast COMMAND test_endian_parity_fast)
+
+# The Xbox 360 frontend's controller mapping and audio mixer (platform/xbox360), without xsdk.
+add_executable(test_xbox360_frontend tests/test_xbox360_frontend.cpp)
+target_include_directories(test_xbox360_frontend PRIVATE platform/xbox360 platform/vita)
+find_package(Threads REQUIRED)
+target_link_libraries(test_xbox360_frontend PRIVATE Threads::Threads)
+add_test(NAME xbox360_frontend COMMAND test_xbox360_frontend)
+
 # Wheel and pedal bindings against SDL virtual joysticks.
 if(TARGET SDL3::SDL3-static)
     add_executable(test_app_config tests/test_app_config.cpp src/app/config.cpp src/app/controls.cpp)
@@ -436,7 +474,7 @@ if(TARGET SDL3::SDL3-static)
     add_test(NAME app_controls COMMAND test_app_controls)
 endif()
 
-if(EXISTS ${CMAKE_SOURCE_DIR}/extern/sdl3/include/SDL3/SDL_audio.h)
+if(M2_DESKTOP_APP AND EXISTS ${CMAKE_SOURCE_DIR}/extern/sdl3/include/SDL3/SDL_audio.h)
     add_executable(test_app_native_audio tests/test_app_native_audio.cpp)
     target_include_directories(test_app_native_audio PRIVATE extern/sdl3/include)
     target_link_libraries(test_app_native_audio PRIVATE Threads::Threads)

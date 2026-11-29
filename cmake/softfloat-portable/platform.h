@@ -6,5 +6,9 @@
  * 128-bit integer type. Results are identical; only speed differs.
  * Selected in CMakeLists.txt. */
 
+/* Little-endian unless the compiler says otherwise (the Xbox 360's PowerPC);
+ * CMakeLists.txt passes LITTLEENDIAN=1 to little-endian builds as well. */
+#if !defined(LITTLEENDIAN) && !(defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
 #define LITTLEENDIAN 1
+#endif
 #define INLINE static inline

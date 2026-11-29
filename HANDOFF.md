@@ -1,5 +1,49 @@
 # Handoff
 
+## Xbox 360 build and a byte-order-neutral runtime (2026-11-28)
+
+New target `platform/xbox360`: an xsdk `.xex` (xenosworks/xsdk, MIT, pinned in
+`scripts/setup_xsdk.py`) with the Vita CPU frontend's design: shared runtime,
+host-generated game code (`scripts/build_xbox360.py` reuses
+`build_vita.vita_code` for `--fast-inaccuracy`/`--fast-gen`), exact CPU
+renderer, the screen drawn as one textured quad on 720p, controller 1 through
+`XamInputGetState`, sound through xsdk's audio driver with the Vita's rate
+control. Sound board on its own core a frame behind (`SoundPacket`). One `.xex`
+per ROM set; the user's own `<set>.zip` goes beside it. Workflows:
+`xbox360.yml` (ROM-free: big-endian tests, xsdk compile check) and
+`xbox360-release.yml` (builds with the user's ROM from a private repo and
+publishes only to a private release repo; refuses a public one, rule 6).
+
+The PowerPC is big-endian, and the runtime assumed a little-endian host: every
+`memcpy` of a guest word, the texture sheets read as `uint32_t`, the TGP
+tables and geometrizer ROM words filled by `memcpy`, register frames copied
+to work RAM, `gen::wram_*`. `src/runtime/byte_order.h` now does those loads
+and stores (a plain `memcpy` on little-endian hosts: the code there is
+unchanged); ROM word arrays are converted once at load. SoftFloat is built
+without `LITTLEENDIAN` on big-endian hosts (CMake checks the byte order;
+`cmake/softfloat-portable/platform.h` follows `__BYTE_ORDER__`).
+`tests/test_endian_parity.cpp` (+ `_fast`, the console's defines) is the
+evidence: same hash on x86 and on big-endian PowerPC under qemu
+(`platform/xbox360/cmake/ppc-linux-qemu.cmake`); against the old runtime the
+big-endian run failed 352,595 of its checks. All 19 ROM-free ctest tests pass
+big-endian except the two Lua ones, which are Python scripts and are not run
+under qemu. `M2_DESKTOP_APP=OFF` builds the tree without SDL for that.
+
+Untested: the `.xex` has not been linked here (the sandbox could not build the
+xsdk toolchain; CI does) nor run on a console, so Xenon frame rate, the GPU
+quad and the audio driver are unverified. The frontend was type-checked
+against xsdk's headers with a PowerPC cross compiler; its controller mapping
+and audio mixer have host tests (`test_xbox360_frontend`). Not covered by the
+parity test: the generated game code itself (needs a ROM; it reaches memory
+only through the bus and `gen::wram_*`, which are covered), the replay bus's
+`region()` byte view of the TGP buffer (MAME lockstep tooling, desktop only).
+Next: a console run with the perf line from the log; then move the renderer
+to its own hardware thread if the frame rate needs it.
+
+Do not name a header `endian.h` in `src/runtime/`: targets that add that
+directory to the include path (`test_native_sample_mixer`) then get it in
+place of glibc's `<endian.h>`. Hence `byte_order.h`.
+
 ## Widescreen opponent visibility (2026-10-14)
 
 Both ROM revisions use enhancement hooks before the opponent car-cell bit test
