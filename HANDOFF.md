@@ -59,6 +59,18 @@ big-endian run failed 352,595 of its checks. All 19 ROM-free ctest tests pass
 big-endian except the two Lua ones, which are Python scripts and are not run
 under qemu. `M2_DESKTOP_APP=OFF` builds the tree without SDL for that.
 
+Later the same day: the real game big-endian. `m2run` built for PowerPC Linux
+with the console's code (`build_vita.vita_code`, `--fast-inaccuracy`, the
+`M2_FAST_*`/`M2_VITA_RENDER_OPT` defines) and run under qemu against x86, from
+the same EEPROM (Revision A set to LINK ID SINGLE in test mode; factory
+settings wait at NETWORK CHECKING): `race_basic.txt`, 6,000 frames, the same
+909,312,002 i960 and 195,261,176 TGP instructions, 60 of 60 dumped frames
+identical (the dumps are host-order words: compare after swapping each
+32-bit word), the WAV identical. Release workflow fix: `recompile.py` on a
+fresh folder configures without a build type (an -O0 build leaves SoftFloat's
+inline helpers undefined: upstream does the same) and builds `make -j` with
+no limit (out of memory); the workflow now configures Release + Ninja first.
+
 Untested: the `.xex` has not been linked here (the sandbox could not build the
 xsdk toolchain; CI does) nor run on a console, so Xenon frame rate, the GPU
 quad and the audio driver are unverified. The frontend was type-checked
