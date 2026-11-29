@@ -81,6 +81,7 @@ uint64_t now_us() {
 struct Perf {
     uint64_t frames = 0, total = 0, core = 0, geometry = 0, tiles = 0, raster = 0, composite = 0, video = 0;
     uint64_t sound_wait = 0, upload = 0, display_wait = 0, presents = 0;
+    uint64_t caught_up = 0; // game frames run but not drawn, catching up after a slow frame
 };
 
 std::string save_dir() { return std::string("game:/save/") + kSet; }
@@ -313,6 +314,7 @@ private:
         if (game_) {
             game_->set_frame_skip(settings_.frame_skip);
             auto &video = game_->board().video();
+            video.set_cpu_layers(true); // the System 24 layers stay the CPU's (Video's external 3D draws none)
             video.set_external_3d(settings_.renderer != 0);
             if (video.raster_threads() != settings_.raster_threads)
                 video.set_raster_threads(settings_.raster_threads, [](int worker) {
@@ -360,7 +362,10 @@ private:
     x360::Model2Xenos gpu_; // the GPU renderer, opened when first chosen
     std::vector<uint8_t> saved_eeprom_, saved_backup_;
     std::string rom_, status_;
-    vita::FrameClock clock_{rt::GameLoop::kFrameHz, 1};
+    // Up to kCatchUp game frames per shown frame: after a slow one, the game (and its music) catches up to real
+    // time, the frames in between not drawn (M2Board::skip_next_draw), rather than running slow.
+    static constexpr int kCatchUp = 3;
+    vita::FrameClock clock_{rt::GameLoop::kFrameHz, kCatchUp};
     bool menu_ = true, quit_ = false, wait_release_ = true;
     int selection_ = 0;
     uint8_t pulse_ = 0;
@@ -474,6 +479,7 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
     const int frames = clock_.advance(elapsed);
     for (int n = 0; n < frames; ++n) {
+        if (n + 1 < frames) { game_->board().skip_next_draw(); ++perf_sum_.caught_up; } // only the last is shown
         const auto input = controls_.sample(wait_release_ ? x360::Pad{} : pad);
         rt::Inputs mapped;
         mapped.steer = input.steer; mapped.accel = input.accel; mapped.brake = input.brake;
@@ -571,11 +577,13 @@ std::string App::run() {
                 const bool gpu = game_->board().video().external_3d();
                 xsdk_log_write("perf: %s; ms per game frame: total %.1f = i960+TGP %.1f + geometry %.1f + video %.1f "
                                "(tiles %.1f, 3D %.1f on %d threads, composite %.1f) + sound wait %.1f; per shown "
-                               "frame: upload %.1f, display wait %.1f; draw every %d; renderer %s",
+                               "frame: upload %.1f, display wait %.1f; draw every %d; renderer %s; %llu frames caught "
+                               "up undrawn",
                                perf_, q.total / n / 1e3, q.core / n / 1e3, q.geometry / n / 1e3, q.video / n / 1e3,
                                q.tiles / n / 1e3, q.raster / n / 1e3, game_->board().video().raster_threads(),
                                q.composite / n / 1e3, q.sound_wait / n / 1e3, q.upload / m / 1e3,
-                               q.display_wait / m / 1e3, settings_.frame_skip + 1, gpu ? "GPU" : "CPU");
+                               q.display_wait / m / 1e3, settings_.frame_skip + 1, gpu ? "GPU" : "CPU",
+                               (unsigned long long)q.caught_up);
                 if (gpu) {
                     // The GPU renderer's CPU side, per shown frame (inside upload above), and what its frame held.
                     const auto &g = gpu_.stats();

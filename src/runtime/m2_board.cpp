@@ -231,7 +231,9 @@ void M2Board::set_wide_margin(int pixels) {
 }
 
 void M2Board::vblank_end() {
-    if (frame_skip_ && frame_ % uint64_t(frame_skip_ + 1) != 0) { // draw mode: keep the last picture
+    // Draw mode, or a frame a frontend skips: keep the last picture.
+    if (skip_draw_ || (frame_skip_ && frame_ % uint64_t(frame_skip_ + 1) != 0)) {
+        skip_draw_ = false;
         ++frame_;
         return;
     }

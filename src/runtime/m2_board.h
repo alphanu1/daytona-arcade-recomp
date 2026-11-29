@@ -112,6 +112,10 @@ public:
 #else
     void set_frame_skip(int skip) { frame_skip_ = skip < 0 ? 0 : skip > 2 ? 2 : skip; }
 #endif
+    // The next frame runs as usual but draws nothing (no screen update: the last picture stays), once. For a
+    // frontend catching up after a slow frame: the game, and its music, keep their pace; only pictures that
+    // would never be shown are skipped.
+    void skip_next_draw() { skip_draw_ = true; }
     IoBoard &io() { return io_; }
     TgpBoard &tgp() { return tgp_; }
     // Bytes sent to the sound board since the last take.
@@ -181,6 +185,7 @@ private:
     std::unique_ptr<CommBoard> comm_board_; // link play only
     Cpu *cpu_ = nullptr;
     int frame_skip_ = 0;
+    bool skip_draw_ = false;
     uint64_t tex_generation_ = 0; // texture RAM writes so far
     Lockstep *ls_ = nullptr;
 

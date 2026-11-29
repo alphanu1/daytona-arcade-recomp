@@ -730,7 +730,7 @@ void Video::screen_update(const std::vector<GeoPoly> &polys, int windows, const 
 #ifndef M2_DC_MEMORY
     // (Not the Dreamcast: its PVR renderer uploads the two layers this
     // function composes below, the screen and sys24.)
-    if (external_3d_ && !desktop_ && system24_gpu_compatible()) {
+    if (external_3d_ && !desktop_ && !cpu_layers_ && system24_gpu_compatible()) {
         // GXM composes the cached System-24 tile textures around the 3D
         // layer. Do not spend ~35 ms rebuilding CPU bitmaps for scrolling.
         rendered_now_ = false;
