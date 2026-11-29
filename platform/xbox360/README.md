@@ -49,10 +49,15 @@ its checks; with it, the hashes match. The other ROM-free tests (SoftFloat FP,
 i960 and 68000 decoding, geometrizer clipping, MultiPCM, the native sound
 code) pass big-endian too.
 
-What that does not cover: the game itself, which needs a ROM set. The 68000
-sound code was already byte-wise (its ROM is big-endian), and the generated
-i960 code reaches memory only through the bus and `gen::wram_*`, which the
-test covers; a console run is still the proof.
+The game itself, with a ROM set (Revision A): the console's own game code
+(`--fast-inaccuracy`, built as `build_xbox360.py` makes it) and the console's
+defines, compiled into `m2run` for the PC and for big-endian PowerPC, and run
+headless from the same settings through `scripts/inputs/race_basic.txt`
+(coin, start, 6,000 frames into the race). Both ran 909,312,002 i960 and
+195,261,176 TGP instructions and 10,809 interrupts; all 60 frames dumped
+(every 100th) were the same pixels, and the 104 s of sound the same bytes.
+Attract mode (3,600 frames) matched the same way. A console run is still the
+proof for the frontend, the GPU and the speed.
 
 ## You need
 
@@ -79,7 +84,14 @@ python3 scripts/build_xbox360.py --fast-inaccuracy --package
 
 Copy `DaytonaUSA/` (or `DaytonaUSA-RevA/`) to a USB drive or the hard disk and
 put your own ROM set beside `default.xex`, named `daytona93.zip` (Revision A:
-`daytona.zip`), or in a `roms` folder beside it. ZIP only: 7z's solid archives
+`daytona.zip`), or in a `roms` folder beside it.
+
+Revision A's factory settings are a linked twin cabinet: it stops at NETWORK
+CHECKING, waiting for the other one. Set it once to a single cabinet, as on
+the PC: Back + Y (or TEST SWITCH in the menu) for test mode, then in the
+cabinet's buttons A = red (cursor down), B = green (up), X = yellow (value
+up), Y = blue (value down), Start = select. GAME SYSTEM > LINK ID: SINGLE,
+then EXIT twice. It is kept in the EEPROM in `save/daytona/`. ZIP only: 7z's solid archives
 need too much memory beside the game. Start `default.xex` from Aurora or any
 dashboard.
 
