@@ -1,16 +1,17 @@
 // The settings EEPROM a new Revision A install starts from (main.cpp, when
 // save/daytona/ has none): the game's own factory settings with GAME SYSTEM >
-// LINK ID: SINGLE and CABINET: UPLIGHT, as test mode writes them. The factory
-// settings are LINK ID: MASTER, CABINET: TWIN, which wait for a linked
-// cabinet at NETWORK CHECKING.
+// LINK ID: SINGLE, CABINET: UPLIGHT and COUNTRY: USA, as test mode writes
+// them. The factory settings are LINK ID: MASTER, CABINET: TWIN, COUNTRY: JPN;
+// MASTER waits for a linked cabinet at NETWORK CHECKING.
 //
 // The I/O board EEPROM's 128 bytes as the game lays them out: "SEGA" and a
 // version, then a CRC-16 (CCITT polynomial 0x1021, initial 0, not reflected:
 // XMODEM's) of bytes 10 to 127, little-endian, at 8; the link ID at 11 (0
-// single, 1 master), the cabinet at 26 (1 twin, 2 upright), and at 124 a
-// byte test mode also sets to 2. Found by comparing the factory EEPROM with
-// one test mode saved; the game accepts this one (no NETWORK CHECKING, the
-// attract mode within 50 s: m2run --nvram with only this file).
+// single, 1 master), the cabinet at 26 (1 twin, 2 upright), the country at
+// 27 (0 USA, 1 JPN, 2 export), and at 124 a count of the changes test mode
+// saved. Found by comparing the factory EEPROM with ones test mode saved; the
+// game accepts this one (m2run --nvram with only this file, race_basic.txt:
+// no NETWORK CHECKING, the race in miles per hour).
 #pragma once
 #include <array>
 #include <cstddef>
@@ -42,7 +43,8 @@ inline void single_cabinet_eeprom(std::array<uint8_t, kEepromBytes> &eeprom) {
     for (const auto &f : factory) eeprom[f.at] = f.value;
     eeprom[11] = 0;   // LINK ID: SINGLE (factory 1, MASTER)
     eeprom[26] = 2;   // CABINET: UPLIGHT (factory 1, TWIN)
-    eeprom[124] = 2;  // as test mode leaves it (factory 1)
+    eeprom[27] = 0;   // COUNTRY: USA (factory 1, JPN)
+    eeprom[124] = 3;  // as test mode leaves it after those three changes (factory 1)
     const uint16_t crc = eeprom_crc(eeprom.data());
     eeprom[8] = uint8_t(crc);
     eeprom[9] = uint8_t(crc >> 8);

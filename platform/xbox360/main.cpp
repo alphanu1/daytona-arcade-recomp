@@ -384,10 +384,10 @@ bool App::start_game() {
         game_ = std::make_unique<rt::GameLoop>(std::move(images));
         gpu_.reset(); // a new game's textures
         if (!load_saved("ioboard_eeprom.bin", game_->board().io().eeprom) && std::strcmp(kSet, "daytona") == 0) {
-            // A new install starts as one cabinet on its own (LINK ID: SINGLE, CABINET: UPLIGHT), not the
-            // factory's linked MASTER, which waits at NETWORK CHECKING; test mode still changes it.
+            // A new install starts as one cabinet on its own (LINK ID: SINGLE, CABINET: UPLIGHT, COUNTRY: USA),
+            // not the factory's linked MASTER, which waits at NETWORK CHECKING; test mode still changes it.
             x360::single_cabinet_eeprom(game_->board().io().eeprom);
-            xsdk_log_write("game: no saved settings EEPROM: starting as a single cabinet");
+            xsdk_log_write("game: no saved settings EEPROM: starting as a single US cabinet");
         }
         load_saved("backup_ram.bin", game_->board().backup_ram());
         saved_eeprom_.assign(game_->board().io().eeprom.begin(), game_->board().io().eeprom.end());

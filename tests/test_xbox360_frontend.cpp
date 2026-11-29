@@ -119,10 +119,11 @@ void audio() {
 void eeprom() {
     std::array<uint8_t, x360::kEepromBytes> e{};
     x360::single_cabinet_eeprom(e);
-    check(e[0] == 'S' && e[3] == 'A' && e[11] == 0 && e[26] == 2, "eeprom: SEGA header, LINK ID single, upright");
-    check(uint16_t(e[8] | e[9] << 8) == x360::eeprom_crc(e.data()) && x360::eeprom_crc(e.data()) == 0x36d8,
+    check(e[0] == 'S' && e[3] == 'A' && e[11] == 0 && e[26] == 2 && e[27] == 0,
+          "eeprom: SEGA header, LINK ID single, upright, USA");
+    check(uint16_t(e[8] | e[9] << 8) == x360::eeprom_crc(e.data()) && x360::eeprom_crc(e.data()) == 0x26cd,
           "eeprom: its CRC, as test mode wrote it");
-    e[11] = 1; e[26] = 1; e[124] = 1; // the factory settings
+    e[11] = 1; e[26] = 1; e[27] = 1; e[124] = 1; // the factory settings
     check(x360::eeprom_crc(e.data()) == 0x27f8, "eeprom: the factory EEPROM's CRC from the same function");
 }
 

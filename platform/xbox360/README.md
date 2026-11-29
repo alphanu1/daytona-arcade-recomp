@@ -164,7 +164,7 @@ save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
 `.xex`, every five seconds while they change and on leaving. Revision A with no saved
 EEPROM starts as one cabinet on its own (GAME SYSTEM > LINK ID: SINGLE,
-CABINET: UPLIGHT; `cabinet_defaults.h`) instead of the factory's linked
+CABINET: UPLIGHT, COUNTRY: USA; `cabinet_defaults.h`) instead of the factory's linked
 MASTER, which waits at NETWORK CHECKING; test mode still changes it. With a
 `dashboard.txt` beside `default.xex` holding a `.xex` path (for example
 `usb:\Aurora\Aurora.xex`), SAVE AND QUIT starts it; without one it goes to
