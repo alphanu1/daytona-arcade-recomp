@@ -5,18 +5,68 @@ BadUpdate with its unsigned-code patches), built with
 [xsdk](https://github.com/xenosworks/xsdk), an open homebrew SDK for the
 retail kernel. It is the Vita's CPU-renderer frontend's design on xsdk: the
 shared runtime and the game code generated from your ROM set, the exact CPU
-renderer, and a small frontend.
+renderer, and a small frontend; and, chosen in the menu, a GPU renderer for
+the polygons, the Vita's GPU renderer's design on Xenos.
 
 | Piece | File | What it does |
 | --- | --- | --- |
 | Main loop and menu | `main.cpp` | ROM set, saves, pacing to 57.52 Hz, the menu, threads |
-| Display | `video_xenos.c`, `shaders/` | the CPU renderer's 496x384 screen as one textured quad, square pixels, centred on 720p; text through `xsdk_text` |
+| Display | `video_xenos.c`, `shaders/blit.*`, `shaders/layer.frag` | the CPU renderer's 496x384 screen as one textured quad, square pixels, centred on 720p (with the GPU renderer: the System 24 layers behind and in front of the polygons); text through `xsdk_text` |
+| GPU renderer | `gpu/model2_frame.*`, `gpu/model2_xenos.*`, `shaders/model2*` | RENDERER: GPU, below |
 | Controls | `pad_controls.h` | controller 1 (`XamInputGetState`) to the cabinet's controls |
 | Sound | `audio_mixer.h` | the YM3438's and MultiPCMs' output resampled to 48 kHz for xsdk's audio driver, paced as the Vita's (`platform/vita/audio_rate.h`) |
 | Build | `CMakeLists.txt`, `../../scripts/build_xbox360.py`, `../../scripts/setup_xsdk.py` | |
 
-The only shader is that quad's (a texture copy); the game's own rendering is
-the shared CPU renderer, so the "one shader path" rule is untouched.
+With RENDERER: CPU (EXACT), the default, the only shaders are that quad's (a
+texture copy) and the game's rendering is the shared CPU renderer.
+
+## RENDERER: GPU
+
+The 3D layer is most of a frame on the CPU (about 75% on a PC in a race), so
+the menu can hand the polygons to Xenos instead. Video's external-3D mode
+(the Vita's GPU path) keeps the System 24 tile layers on the CPU, behind and
+in front, and skips the CPU rasterizer; `gpu/model2_frame.cpp` turns the
+frame's polygons into a draw list and `gpu/model2_xenos.cpp` draws it between
+the two layers. The design is the Vita's (`platform/vita/gpu_gl.cpp`):
+
+* Textures are the board's 4-bit texel indices (R8G8: index x 16, alpha 0 for
+  a see-through texel), filtered as indices, then looked up in the polygon's
+  128-entry palette row (luma RAM, colour table and gamma, as the CPU
+  renderer computes them), so filtering and luma ramps behave as on the board.
+* Each texture has the board's mip levels, which are not made from the base:
+  level L is its own region of texture RAM (on the other sheet for odd L).
+  The shader samples them at the board's level, 2 log2(z) less the polygon's
+  bias, blending two levels, with `textureLod`.
+* The board's priority order is a depth per polygon (the CPU renderer's
+  order, `platform/vita/polygon_order.h`), tested GREATER_EQUAL.
+* Positions are clip space times w, so u and v are perspective-correct.
+* Palettes are made each frame (the game fades them), textures kept until
+  texture RAM is written (`VideoMem::tex_generation`).
+
+Where it differs from the exact renderer: polygon edges (the GPU's fill rule
+at 720p), microtextures (the close-up detail texture the board blends in
+below level 0; not drawn), and textures that don't wrap (repeated rather than
+clamped at their seam). The checker pattern is in native pixels, so it is as
+coarse as the arcade's.
+
+Checked without a console: `tests/test_xbox360_model2.cpp` draws random
+frames (random texture, palette and luma RAM, levels 0 to 6, windows,
+viewports, see-through, mirrored and checkered textures) with the exact CPU
+renderer and with a software model of what the GPU does with the frame
+(`gpu/model2_reference.cpp`: Direct3D's fill rule, perspective-correct
+attributes, trilinear filtering at an explicit level, the depth test); on
+average 2.4% of drawn pixels differ by more than 24 of 255 in a channel
+(edges and level boundaries), 5.1% at worst, the same on big-endian PowerPC
+under qemu. On the game, `tools/x360gpucheck` (the same comparison every N
+frames of a run, as m2run runs it; `--dump` writes the pairs): 14 frames of
+`race_basic.txt`, 0.41% of pixels differ on average, 1.27% at worst. Not
+covered: the shaders themselves (xost compiles them in CI; their arithmetic is
+the model's) and the console's speed.
+
+A note on the rules' "one shader path": the desktop's SDL_GPU shaders
+(`src/app/gpu/m2.hlsl`) read texture RAM as integer buffers, which Xenos's
+shader model doesn't have, so this renderer follows the Vita's, as the Vita's
+own GPU renderer does.
 
 Threads: the i960 and TGP code and the GPU on hardware thread 0; the sound
 board, a frame behind (`GameLoop::SoundPacket`, as the Vita's), on thread 2,
@@ -118,12 +168,16 @@ dashboard.
 | Back + Start | menu |
 
 The menu: resume, reset, test switch, service coin, sound and volume, picture
-smooth or sharp, 3D threads (1 to 6), draw every frame or every 2nd or 3rd
+smooth or sharp, renderer (CPU, exact, or GPU), 3D threads (1 to 6, the CPU
+renderer's), draw every frame or every 2nd or 3rd
 (the game and its sound still run every frame; only the picture is drawn less
 often, as the other ports' frame skip), steering inverted, stick dead zone,
 save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
-`.xex`, every five seconds while they change and on leaving. With a
+`.xex`, every five seconds while they change and on leaving. Revision A with no saved
+EEPROM starts as one cabinet on its own (GAME SYSTEM > LINK ID: SINGLE,
+CABINET: UPLIGHT, COUNTRY: USA; `cabinet_defaults.h`) instead of the factory's linked
+MASTER, which waits at NETWORK CHECKING; test mode still changes it. With a
 `dashboard.txt` beside `default.xex` holding a `.xex` path (for example
 `usb:\Aurora\Aurora.xex`), SAVE AND QUIT starts it; without one it goes to
 the default dashboard. The Guide pauses the game.

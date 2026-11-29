@@ -1,5 +1,24 @@
 # Handoff
 
+## Xbox 360 GPU renderer (2026-11-29)
+
+Menu RENDERER: GPU (default CPU, exact) draws the Model 2 polygons on Xenos:
+`platform/xbox360/gpu/model2_frame.*` (ROM-free, host-tested: the draw list,
+index textures with the board's own mip levels, per-frame palette rows,
+per-polygon depth from `PolygonOrder`, clip-space vertices),
+`gpu/model2_xenos.*` (xsdk: texture pool, double-buffered palettes and
+vertices, scissor per batch, depth GREATER_EQUAL) and `shaders/model2*`;
+`video_xenos.c` draws the back and front System 24 layers around it.
+`tests/test_xbox360_model2.cpp` compares the frame through a software model of
+the GPU (`gpu/model2_reference.cpp`) with `rt::Raster` on random frames (also
+big-endian under qemu); `tools/x360gpucheck` does the same on the game
+(race_basic.txt, every 400 frames: 0.41% of pixels differ on average, 1.27%
+at worst; edges and level boundaries). Two findings on the way: Raster's
+`fast_log2` is in 256ths of an octave, so the level is 2 log2(z) - texlod/128,
+not log2(z); and `platform/vita/texel_index.h` read texture RAM as host words,
+wrong on big-endian (now `rt::le_word`). Not drawn: microtextures. Untested on
+the console: the shaders (xost compiles them in CI) and the speed.
+
 ## Xbox 360 speed: the 3D layer on several threads (2026-11-29)
 
 First console run (Revision A, BadUpdate, Aurora): 9-10 fps of 57.5. On the

@@ -270,6 +270,12 @@ if(EXISTS ${GEN_DIR}/gen_table.cpp AND EXISTS ${TGP_GEN} AND EXISTS ${SND_GEN})
         target_link_libraries(m2run PRIVATE ws2_32) # link play's sockets
     endif()
 
+    # The Xbox 360 GPU renderer's frames against the CPU renderer's, on the game (platform/xbox360/gpu).
+    add_executable(x360gpucheck tools/x360gpucheck/main.cpp platform/xbox360/gpu/model2_frame.cpp
+        platform/xbox360/gpu/model2_reference.cpp ${GEN_SOURCES} ${TGP_GEN} ${SND_GEN})
+    target_include_directories(x360gpucheck PRIVATE platform/xbox360 platform/vita)
+    target_link_libraries(x360gpucheck PRIVATE runtime)
+
     # The game in a window (needs the app objects below).
     if(TARGET daytona_app)
         # The game's CMake target: daytona on mobile (Gradle and Xcode build
@@ -465,6 +471,13 @@ add_test(NAME endian_parity_fast COMMAND test_endian_parity_fast)
 add_executable(test_raster_pool tests/test_raster_pool.cpp)
 target_link_libraries(test_raster_pool PRIVATE runtime)
 add_test(NAME raster_pool COMMAND test_raster_pool)
+
+# The Xbox 360 GPU renderer's frame (platform/xbox360/gpu, no xsdk) against the CPU renderer.
+add_executable(test_xbox360_model2 tests/test_xbox360_model2.cpp platform/xbox360/gpu/model2_frame.cpp
+    platform/xbox360/gpu/model2_reference.cpp)
+target_include_directories(test_xbox360_model2 PRIVATE platform/xbox360 platform/vita)
+target_link_libraries(test_xbox360_model2 PRIVATE runtime)
+add_test(NAME xbox360_model2 COMMAND test_xbox360_model2)
 
 # The Xbox 360 frontend's controller mapping and audio mixer (platform/xbox360), without xsdk.
 add_executable(test_xbox360_frontend tests/test_xbox360_frontend.cpp)
