@@ -207,6 +207,41 @@ void name_entry() {
     check(rising && Controls::kNameEntrySteer[0] >= 0x20 && Controls::kNameEntrySteer[28] <= 0xe0, "name entry: the table");
 }
 
+// Name entry against a game whose steering calibration moves the ranges (the symbol from the ADC through the
+// measured bands, shifted): the stepping still lands on each wanted symbol, END included, by the game's feedback.
+void name_entry_calibrated() {
+    using namespace x360;
+    static const int lower[29] = {0x18, 0x35, 0x3a, 0x3e, 0x43, 0x48, 0x4c, 0x51, 0x56, 0x5b, 0x5f, 0x64, 0x69, 0x6d, 0x72,
+                                  0x77, 0x86, 0x8b, 0x8f, 0x94, 0x99, 0x9e, 0xa2, 0xa7, 0xac, 0xb0, 0xb5, 0xba, 0xbf};
+    for (int shift : {0, 30, -25}) { // the game's view: symbol of (steer - shift)
+        auto symbol_of = [&](int steer) {
+            const int v = steer - shift;
+            int s = 0;
+            for (int i = 0; i < 29; ++i) if (v >= lower[i]) s = i;
+            return s;
+        };
+        Controls c;
+        Pad idle, right, left;
+        right.lx = 30000; left.lx = -30000;
+        int shown = 0, steer = 0x80;
+        c.sample(idle);
+        bool ok = true;
+        auto frame = [&](const Pad &p) { c.set_name_entry(true, shown); steer = c.sample(p).steer; shown = symbol_of(steer); };
+        for (int i = 0; i < 60; ++i) frame(idle);
+        ok &= shown == 15;
+        for (int k = 0; k < 14; ++k) { for (int i = 0; i < 4; ++i) frame(right); for (int i = 0; i < 40; ++i) frame(idle); }
+        ok &= shown == 28; // END
+        for (int k = 0; k < 28; ++k) { for (int i = 0; i < 4; ++i) frame(left); for (int i = 0; i < 40; ++i) frame(idle); }
+        ok &= shown == 0; // A
+        for (int k = 0; k < 7; ++k) { for (int i = 0; i < 4; ++i) frame(right); for (int i = 0; i < 40; ++i) frame(idle); }
+        ok &= shown == 7;
+        char what[96];
+        std::snprintf(what, sizeof what, "name entry: every symbol reached with the ranges moved %d", shift);
+        check(ok, what);
+        c.set_name_entry(false);
+    }
+}
+
 // Contrast: 100% leaves colours as they are; more stretches them around the middle grey, alpha kept.
 void tone() {
     x360::Tone t;
@@ -237,6 +272,7 @@ int main() {
     steering();
     full_lock();
     name_entry();
+    name_entry_calibrated();
     tone();
     if (failures) std::fprintf(stderr, "xbox360_frontend: %d failures\n", failures);
     else std::printf("xbox360_frontend: all checks passed\n");
