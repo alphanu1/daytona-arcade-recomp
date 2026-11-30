@@ -1,5 +1,23 @@
 # Handoff
 
+## Xbox 360: the System 24 tile layers on the GPU (2026-11-29)
+
+The console log after the cloud fix: 12 ms of CPU tile-layer bitmaps per
+drawn frame, plus 3.4 ms uploading them, in a race. The layers are now drawn
+by Xenos as the Vita's vitaGL renderer draws them: `gpu/system24_frame.*`
+(ROM-free: `GpuGlRenderer::s24_prepare`'s rectangles, `vita::
+upload_system24_layer_indices`'s pen-number texels, a CPU copy of the 8
+textures and the palette with dirty 8-line bands per GPU copy, and
+`compose_system24`, the GPU's picture on the CPU) and `gpu/system24_xenos.*`
+(two copies of the textures, vertices per frame, pen 0's backdrop, back runs
+before the polygons, front runs after; `shaders/system24.frag`). Video runs
+external 3D without `set_cpu_layers` again (its tile-layer bitmaps skipped).
+`x360gpucheck --composite`: the GPU's layers equal Video's CPU layers in
+every pixel, 217 frames over attract_long, race_basic, time_attack and
+course_expert; with `X360_GPU_LAYERS=1` (no CPU layers, as the console runs)
+the composite pictures are byte-identical. Untested on the console: the
+shader (xost compiles it in CI) and the frame rate.
+
 ## Xbox 360: undrawn frames skip the geometrizer's polygons (2026-11-29)
 
 A console race log (RENDERER: GPU) had the main thread full: per second about

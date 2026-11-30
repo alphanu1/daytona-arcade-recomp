@@ -24,10 +24,17 @@ texture copy) and the game's rendering is the shared CPU renderer.
 
 The 3D layer is most of a frame on the CPU (about 75% on a PC in a race), so
 the menu can hand the polygons to Xenos instead. Video's external-3D mode
-(the Vita's GPU path), with `Video::set_cpu_layers` (the Vita's GPU draws the
-tile layers itself, so without it the CPU composes none: no sky, clouds or
-HUD), keeps the System 24 tile layers on the CPU, behind and in front, and
-skips the CPU rasterizer; `gpu/model2_frame.cpp` turns the
+(the Vita's GPU path) skips the CPU rasterizer and the CPU's tile-layer
+bitmaps; the System 24 tile layers (sky, clouds, HUD, menus) go to the GPU
+too, as the Vita's vitaGL renderer draws them (`gpu/system24_frame.*`,
+`gpu/system24_xenos.*`, `shaders/system24.frag`): each layer is a 512x512
+texture of pen numbers, behind and in front of the polygons, rewritten only
+where tiles change; scrolling, line scroll, windows and split modes are
+rectangles drawn from it; a 128x64 texture holds the 8192 pens. (If those
+textures can't be made, `Video::set_cpu_layers` brings back the CPU's
+bitmaps.) `x360gpucheck --composite` compares them with the CPU's layers:
+every pixel the same in 217 frames of attract, race, time attack and expert
+course. The polygons: `gpu/model2_frame.cpp` turns the
 frame's polygons into a draw list and `gpu/model2_xenos.cpp` draws it between
 the two layers. The design is the Vita's (`platform/vita/gpu_gl.cpp`):
 

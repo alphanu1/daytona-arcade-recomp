@@ -27,6 +27,7 @@
 #include "pad_controls.h"
 #include "video_xenos.h"
 #include "gpu/model2_xenos.h"
+#include "gpu/system24_xenos.h"
 #include "controls.h" // platform/vita: its FrameClock paces the board to real time
 
 #include "runtime/game_loop.h"
@@ -317,6 +318,8 @@ private:
         controls_.set_deadzone(float(settings_.deadzone) / 100.f);
         controls_.set_smooth(settings_.steer_smooth != 0);
         controls_.set_range(float(settings_.steer_range) / 100.f);
+        if (settings_.renderer && !layers_.is_open() && !layers_.open())
+            xsdk_log_write("2d layers: on the CPU instead");
         if (settings_.renderer && !gpu_.is_open() && !gpu_.open()) {
             settings_.renderer = 0;
             status_ = "The GPU renderer could not start (see the log): the CPU draws the 3D.";
@@ -324,7 +327,8 @@ private:
         if (game_) {
             game_->set_frame_skip(settings_.frame_skip);
             auto &video = game_->board().video();
-            video.set_cpu_layers(true); // the System 24 layers stay the CPU's (Video's external 3D draws none)
+            // The System 24 layers: on the GPU too (System24Xenos), or, if it couldn't start, the CPU's bitmaps.
+            video.set_cpu_layers(!layers_.is_open());
             video.set_external_3d(settings_.renderer != 0);
             if (video.raster_threads() != settings_.raster_threads)
                 video.set_raster_threads(settings_.raster_threads, [](int worker) {
@@ -370,6 +374,7 @@ private:
     std::unique_ptr<rt::GameLoop> game_;
     std::unique_ptr<SoundWorker> sound_;
     x360::Model2Xenos gpu_; // the GPU renderer, opened when first chosen
+    x360::System24Xenos layers_; // its System 24 tile layers
     std::vector<uint8_t> saved_eeprom_, saved_backup_;
     std::string rom_, status_;
     // Up to kCatchUp game frames per shown frame: after a slow one, the game (and its music) catches up to real
@@ -398,6 +403,7 @@ bool App::start_game() {
         auto images = rt::import_rom_set(rom_);
         game_ = std::make_unique<rt::GameLoop>(std::move(images));
         gpu_.reset(); // a new game's textures
+        layers_.reset();
         if (!load_saved("ioboard_eeprom.bin", game_->board().io().eeprom) && std::strcmp(kSet, "daytona") == 0) {
             // A new install starts as one cabinet on its own (LINK ID: SINGLE, CABINET: UPLIGHT, COUNTRY: USA),
             // not the factory's linked MASTER, which waits at NETWORK CHECKING; test mode still changes it.
@@ -575,13 +581,20 @@ std::string App::run() {
             const uint64_t before_upload = now_us();
             const auto &video = game_->board().video();
             if (video.external_3d() && gpu_.is_open()) {
-                // The back layer, the polygons, then the front layer (Video's external 3D: rt::Video::W wide).
-                const auto &back = video.background_layer(), &front = video.foreground_layer();
-                const uint32_t w = uint32_t(back.size() / rt::GameLoop::kHeight);
-                x360_video_layer(0, back.data(), w, rt::GameLoop::kHeight, w, settings_.sharp == 0, false);
-                gpu_.draw(video);
-                const uint32_t fw = uint32_t(front.size() / rt::GameLoop::kHeight);
-                x360_video_layer(1, front.data(), fw, rt::GameLoop::kHeight, fw, settings_.sharp == 0, true);
+                if (layers_.is_open() && !video.cpu_layers()) {
+                    // The back tile layers, the polygons, then the front tile layers, all on the GPU.
+                    layers_.draw_back(video);
+                    gpu_.draw(video);
+                    layers_.draw_front();
+                } else {
+                    // The CPU's back layer, the polygons, then its front layer (rt::Video::W wide).
+                    const auto &back = video.background_layer(), &front = video.foreground_layer();
+                    const uint32_t w = uint32_t(back.size() / rt::GameLoop::kHeight);
+                    x360_video_layer(0, back.data(), w, rt::GameLoop::kHeight, w, settings_.sharp == 0, false);
+                    gpu_.draw(video);
+                    const uint32_t fw = uint32_t(front.size() / rt::GameLoop::kHeight);
+                    x360_video_layer(1, front.data(), fw, rt::GameLoop::kHeight, fw, settings_.sharp == 0, true);
+                }
             } else {
                 const auto &screen = game_->screen();
                 x360_video_screen(screen.data(), uint32_t(game_->screen_width()), rt::GameLoop::kHeight,
@@ -623,6 +636,12 @@ std::string App::run() {
                                    f.batches, f.palette_rows, gpu_.frame().source_count(), g.uploaded_sources,
                                    g.pool_resets, g.dropped_triangles);
                     gpu_.clear_timing();
+                    const auto &l = layers_.stats();
+                    if (layers_.is_open())
+                        xsdk_log_write("2d: per shown frame: prepare %.2f ms, %.1f rects, %.1f tiles and %.1f bands "
+                                       "rewritten", double(l.prepare_us) / m / 1e3, l.rects / m, l.tiles / m,
+                                       l.bands / m);
+                    layers_.clear_timing();
                     std::snprintf(perf_, sizeof perf_, "%.1f fps (57.5)  GPU 3D: CPU side %.1f ms  frame %.1f ms  "
                                   "%u sound gaps", frames_ / seconds, double(g.build_us + g.upload_us) / m / 1e3,
                                   q.total / n / 1e3, mixer_.underruns());
