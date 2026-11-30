@@ -84,6 +84,9 @@ struct Perf {
     uint64_t sound_wait = 0, upload = 0, display_wait = 0, presents = 0;
     uint64_t caught_up = 0; // game frames run but not drawn, catching up after a slow frame
     uint64_t sound_only = 0; // attract mode and name entry: sound frames run without a game frame
+    // The longest of each between log lines, to find a single stall: the time between shown frames (the clock's
+    // step), one game frame, one shown frame's upload and its display wait.
+    uint64_t max_gap = 0, max_frame = 0, max_upload = 0, max_display_wait = 0;
 };
 
 std::string save_dir() { return std::string("game:/save/") + kSet; }
@@ -514,6 +517,7 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     const uint64_t now = now_us();
     const double elapsed = double(now - last_us_) / 1e6;
     last_us_ = now;
+    perf_sum_.max_gap = std::max<uint64_t>(perf_sum_.max_gap, uint64_t(elapsed * 1e6));
     // The Guide or one of XAM's dialogs over the title: the game waits (xsdk docs/GUIDE.md, "Saves, the user and
     // XAM's dialogs").
     if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
@@ -565,6 +569,7 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
         perf_sum_.total += p.total, perf_sum_.core += p.core(), perf_sum_.geometry += p.geometry;
         perf_sum_.video += p.video, perf_sum_.tiles += v.tile_cache + v.tile_draw, perf_sum_.raster += v.raster;
         perf_sum_.composite += v.composite;
+        perf_sum_.max_frame = std::max<uint64_t>(perf_sum_.max_frame, p.total);
         ++perf_sum_.frames;
         ++frames_;
     }
@@ -612,6 +617,7 @@ std::string App::run() {
         const uint64_t before_begin = now_us();
         if (!x360_video_begin()) break;
         perf_sum_.display_wait += now_us() - before_begin;
+        perf_sum_.max_display_wait = std::max<uint64_t>(perf_sum_.max_display_wait, now_us() - before_begin);
         if (menu_) {
             draw_menu();
         } else if (game_) {
@@ -638,6 +644,7 @@ std::string App::run() {
                                   uint32_t(game_->screen_width()), settings_.sharp == 0);
             }
             perf_sum_.upload += now_us() - before_upload;
+            perf_sum_.max_upload = std::max<uint64_t>(perf_sum_.max_upload, now_us() - before_upload);
             ++perf_sum_.presents;
             if (!connected) x360_video_text(40, 40, 2, kGold, "CONNECT CONTROLLER 1");
             x360_video_text(8, int32_t(height_) - 24, 1, kGrey, perf_);
@@ -662,6 +669,9 @@ std::string App::run() {
                                q.composite / n / 1e3, q.sound_wait / n / 1e3, q.upload / m / 1e3,
                                q.display_wait / m / 1e3, settings_.frame_skip + 1, gpu ? "GPU" : "CPU",
                                (unsigned long long)q.caught_up, (unsigned long long)q.sound_only);
+                xsdk_log_write("longest: %.1f ms between shown frames, game frame %.1f ms, upload %.1f ms, display "
+                               "wait %.1f ms", q.max_gap / 1e3, q.max_frame / 1e3, q.max_upload / 1e3,
+                               q.max_display_wait / 1e3);
                 if (gpu) {
                     // The GPU renderer's CPU side, per shown frame (inside upload above), and what its frame held.
                     const auto &g = gpu_.stats();

@@ -1,5 +1,21 @@
 # Handoff
 
+## Xbox 360: the GPU renderer's frame build, faster; the longest frames logged (2026-11-30)
+
+Console log (race, GPU renderer): shown frames fell to 40-50/s a third of the time while the game kept 57.5.
+In those 2 s windows a shown frame took about 22 ms: game frame 10.8 (i960+TGP 6.8, geometry 3.8), the GPU
+renderer's build 5.1 (1,600 polygons), 2D 1.1, display wait 1.4; past 16.7 ms a frame misses vsync and the
+catch-up adds undrawn game frames. Profiled off the console (callgrind, `Model2Frame::build` on race frames):
+palette rows 49% (500-700 rows a frame made again, 128 colour lookups each), new textures 22% (bursts),
+allocation 15% (per-frame vectors and hash maps), lroundf 3%. Now: a colour cache a frame (palette entry x
+luma, made on first use), open-addressing tables for palette rows and batches, the batches' storage kept
+between frames (stamped by frame number, so nothing is cleared or allocated), and rounding without lroundf.
+The draw lists are byte for byte the same (vertices, batches, palettes hashed over 1,600 race and attract
+frames). Off the console the build takes 36% less on race frames (0.215 to 0.137 us a polygon) and 66% less
+in the attract; without new textures it does about half the work. The log has a new line, `longest:`, the
+longest gap between shown frames, game frame, upload and display wait of each 2 s, to find the single
+0.2 s stalls the log showed three times (game frames/s down to 44, a sound gap) with nothing else to explain them.
+
 ## Xbox 360: name entry's music on real time like the attract mode (2026-11-29)
 
 Console report: the music on the high-score name entry lagged. It had the race's pacing: up to three game

@@ -134,7 +134,8 @@ public:
 private:
     int source_for(const rt::GeoPoly &poly, const rt::VideoMem &mem);
     int palette_row(uint32_t key, const rt::GeoPoly &poly, const rt::VideoMem &mem, bool textured);
-    uint32_t color(uint32_t color_index, uint32_t luma, const rt::VideoMem &mem) const;
+    uint32_t color(uint32_t color_index, uint32_t luma, const rt::VideoMem &mem);
+    uint32_t make_color(uint32_t color_index, uint32_t luma, const rt::VideoMem &mem) const;
 
     GpuViewport viewport_;
     uint8_t gamma_[256];
@@ -142,7 +143,24 @@ private:
     std::vector<GpuVertex> vertices_;
     std::vector<GpuBatch> batches_;
     std::vector<uint32_t> palette_;
-    std::unordered_map<uint32_t, uint32_t> palette_index_; // key -> row, this frame
+    // This frame's tables, kept between frames so a frame allocates nothing (the console's build time): a
+    // frame's number stamps the entries it made, so moving to the next frame empties them all.
+    uint32_t frame_stamp_ = 0;
+    // The colour of (palette entry, luma 0..63), made on first use (color()).
+    static constexpr uint32_t kColorEntries = 1024u * 64u;
+    std::vector<uint32_t> color_cache_, color_stamp_;
+    // Palette key -> row: open addressing, twice the rows a frame can have.
+    static constexpr uint32_t kPaletteSlots = 2 * kPaletteRows;
+    std::vector<uint32_t> palette_key_, palette_slot_row_, palette_slot_stamp_;
+    // Polygons gathered per batch (program, source, clip) before they are written batch by batch.
+    struct Ref { size_t poly; float u_scale, v_scale, p, t; };
+    struct Pending { GpuBatch batch; std::vector<Ref> refs; };
+    std::vector<Pending> pending_; // the first pending_used_ are this frame's (their refs keep their storage)
+    size_t pending_used_ = 0;
+    // Batch key -> pending_ index: open addressing; more slots than a frame's batches can be (one a polygon).
+    static constexpr uint32_t kBatchSlots = 16384;
+    std::vector<uint64_t> batch_key_;
+    std::vector<uint32_t> batch_slot_index_, batch_slot_stamp_;
     std::vector<GpuSource> sources_;
     std::unordered_map<uint32_t, int> source_index_; // (texheader[0] & 0x23ff) | (texheader[2] & 0x1fff) << 16
     size_t source_bytes_ = 0;
