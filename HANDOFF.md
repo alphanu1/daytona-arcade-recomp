@@ -1,5 +1,16 @@
 # Handoff
 
+## Xbox 360: the attract mode's music on its own clock (2026-11-30)
+
+Console report: in the demo, courses 2 and 3 (Advanced, Expert) still had the music lag; course 1 didn't.
+The mode byte is 0x03 in all three demo races (checked off the console over 20,000 frames), so the attract
+path applied to all of them. But its silent sound packets were counted by the game's FrameClock, which drops
+anything past 3 frames (52 ms) a shown frame: a longer stall (likely bursts of new textures on the heavier
+courses) cost the music that time. Now the attract mode and the name entry count the sound board's frames on
+their own accumulator (up to 0.25 s, the mixer's own backlog limit), so every frame of real time gets a
+sound frame. The perf line now shows sound frames/s and the mixer's playback speed (`audio speed`, its
+resampling ratio: below 100% the music plays slower to hold the cushion), so a log can confirm 57.5 and 100%.
+
 ## Xbox 360: the GPU renderer's frame build, faster; the longest frames logged (2026-11-30)
 
 Console log (race, GPU renderer): shown frames fell to 40-50/s a third of the time while the game kept 57.5.

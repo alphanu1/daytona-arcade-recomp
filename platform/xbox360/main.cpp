@@ -393,6 +393,7 @@ private:
     // time, the frames in between not drawn (M2Board::skip_next_draw), rather than running slow.
     static constexpr int kCatchUp = 3;
     vita::FrameClock clock_{rt::GameLoop::kFrameHz, kCatchUp};
+    double sound_pending_ = 0; // the attract mode's and name entry's sound board time not yet run (seconds)
     bool menu_ = true, quit_ = false, wait_release_ = true;
     int selection_ = 0;
     uint8_t pulse_ = 0;
@@ -520,22 +521,32 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     perf_sum_.max_gap = std::max<uint64_t>(perf_sum_.max_gap, uint64_t(elapsed * 1e6));
     // The Guide or one of XAM's dialogs over the title: the game waits (xsdk docs/GUIDE.md, "Saves, the user and
     // XAM's dialogs").
-    if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
+    if (xsdk_system_ui_open() || !connected) { clock_.reset(); sound_pending_ = 0; return; }
     int frames = clock_.advance(elapsed);
     // The attract mode (Revision A: the game's mode byte at 0x5010a0 below 0x10, 0x02 to 0x0b in the demo
     // loop; play is 0x12 and up) and the high-score name entry (0x1e): no catching up. A slow frame there slows
     // the picture (and the name entry's countdown) a little rather than running extra game frames, as nothing
     // there needs the game's time; but the sound board still runs every frame of real time
-    // (silent_sound_packet: no new commands), so the music keeps the arcade's 57.52 Hz.
+    // (silent_sound_packet: no new commands), so the music keeps the arcade's 57.52 Hz. The sound board's
+    // frames are counted on their own clock: the game's drops a stall longer than its catch-up (3 frames,
+    // 52 ms: a burst of new textures at the start of a course, say), which cost the music that time; this
+    // one keeps up to a quarter second (the mixer drops a longer backlog anyway).
     const uint32_t mode = game_->board().read_dword(0x5010a0) & 0xff;
-    if (frames > 1 && std::strcmp(kSet, "daytona") == 0 && (mode < 0x10 || mode == 0x1e)) {
-        for (int n = 1; n < frames; ++n) {
+    if (std::strcmp(kSet, "daytona") == 0 && (mode < 0x10 || mode == 0x1e)) {
+        constexpr double kStep = 1.0 / rt::GameLoop::kFrameHz;
+        sound_pending_ = std::min(sound_pending_ + elapsed, 0.25);
+        const int game = std::min(frames, 1);
+        const int silent = std::max(int(sound_pending_ / kStep) - game, 0);
+        sound_pending_ = std::max(sound_pending_ - (game + silent) * kStep, -kStep);
+        for (int n = 0; n < silent; ++n) {
             const uint64_t before_submit = now_us();
             sound_->submit(game_->silent_sound_packet());
             perf_sum_.sound_wait += now_us() - before_submit;
             ++perf_sum_.sound_only;
         }
-        frames = 1;
+        frames = game;
+    } else {
+        sound_pending_ = 0;
     }
     for (int n = 0; n < frames; ++n) {
         if (n + 1 < frames) { // only the last is shown
@@ -654,8 +665,9 @@ std::string App::run() {
         const uint64_t now = now_us();
         if (now - fps_us_ >= 2000000) {
             const double seconds = double(now - fps_us_) / 1e6;
-            std::snprintf(perf_, sizeof perf_, "%.1f game frames/s (arcade 57.52), %.1f shown/s, %u sound gaps",
-                          frames_ / seconds, presents_ / seconds, mixer_.underruns());
+            std::snprintf(perf_, sizeof perf_, "%.1f game frames/s (arcade 57.52), %.1f shown/s, %.1f sound "
+                          "frames/s, audio speed %.1f%%, %u sound gaps", frames_ / seconds, presents_ / seconds,
+                          (frames_ + perf_sum_.sound_only) / seconds, mixer_.ratio() * 100.0, mixer_.underruns());
             if (game_ && !menu_) {
                 const Perf &q = perf_sum_;
                 const double n = q.frames ? double(q.frames) : 1.0, m = q.presents ? double(q.presents) : 1.0;
