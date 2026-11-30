@@ -194,7 +194,7 @@ Steering: the arcade's wheel is heavy, so on the cabinet a hand rarely turns
 it far, and the game turns the car from the wheel's position as it is
 (`docs/gamepad-steering.md`). STEERING FEEL: SMOOTH, the default, is the
 desktop's gamepad steering fix: most of the stick's travel reaches only
-STEERING RANGE of the lock (60% by default, 30 to 100%) on a curve, so small
+60% of the lock on a curve, so small
 pushes turn little; the last 15% opens up to full lock; the lock shrinks a
 little with speed (Revision A's speed word); and the wheel eases toward the
 stick over a few frames. The D-pad ramps to full lock over about a quarter of
@@ -226,8 +226,8 @@ The menu: resume, reset, test switch, service coin, sound and volume, picture
 smooth or sharp, contrast, renderer (CPU, exact, or GPU), 3D threads (1 to 6, the CPU
 renderer's), draw every frame or every 2nd or 3rd
 (the game and its sound still run every frame; only the picture is drawn less
-often, as the other ports' frame skip), steering inverted, steering feel,
-range and full lock (below), stick dead zone,
+often, as the other ports' frame skip), steering inverted, steering feel
+and full lock (below), stick dead zone,
 save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
 `.xex`, every five seconds while they change and on leaving. Revision A with no saved
