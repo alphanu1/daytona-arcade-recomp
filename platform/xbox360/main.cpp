@@ -496,7 +496,10 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
     const int frames = clock_.advance(elapsed);
     for (int n = 0; n < frames; ++n) {
-        if (n + 1 < frames) { game_->board().skip_next_draw(); ++perf_sum_.caught_up; } // only the last is shown
+        if (n + 1 < frames) { // only the last is shown
+            game_->board().skip_next_draw(n + 2 < frames);
+            ++perf_sum_.caught_up;
+        }
         // The car's speed, for smooth steering: Revision A's word at 0x505198, about (HUD km/h + 14.5) / 1.055
         // (docs/gamepad-steering.md; not found on the '93 set, where the lock doesn't shrink with speed).
         float speed = 0.f;

@@ -84,8 +84,11 @@ Pacing: the game runs at the arcade's 57.52 Hz by the clock. After a slow
 frame the frontend runs up to three game frames before the next shown one,
 the ones in between not drawn (`M2Board::skip_next_draw`), so the game and its
 music keep their pace and only the picture drops frames; before, a slow frame
-was time lost, and the music slowed with it. (`x360gpucheck --skip-draws 2`:
-the same picture at frame 5000 of `race_basic.txt` as drawing every frame.)
+was time lost, and the music slowed with it. Those undrawn frames skip the
+geometrizer's polygon work too (`Geo::skip_objects`, the Dreamcast's draw
+mode), about a quarter of a race frame on the console. (`x360gpucheck
+--skip-draws 1` and `2`: the same picture at frames 2999 and 6002 of
+`race_basic.txt` as drawing every frame.)
 
 The log (`daytona.log` beside the `.xex`) has a line every two seconds with
 where a game frame's time goes: i960 and TGP code, geometry, video (tiles,
