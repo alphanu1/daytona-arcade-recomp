@@ -151,8 +151,9 @@ struct Settings {
     uint8_t unused_steer_range = 60;                          // was STEERING RANGE (removed): kept so the file's layout stays
     uint8_t contrast = 115;                                   // percent: 100 the arcade's picture (gpu/tone.h)
     uint8_t full_lock = 1; // smooth: a full push reaches 1 half, 2 three quarters of the lock first, then full; 0 at once
+    uint8_t debug_info = 0; // 1: the frame rate and timings at the bottom of the screen (the log has them either way)
 };
-static_assert(sizeof(Settings) == 12);
+static_assert(sizeof(Settings) == 13);
 
 x360::Pad read_pad(bool &connected) {
     INPUT_STATE state{};
@@ -300,6 +301,7 @@ public:
         settings_.steer_smooth = std::min<uint8_t>(settings_.steer_smooth, 1);
         settings_.contrast = uint8_t(std::clamp(int(settings_.contrast), 100, 150) / 5 * 5);
         settings_.full_lock = std::min<uint8_t>(settings_.full_lock, 2);
+        settings_.debug_info = std::min<uint8_t>(settings_.debug_info, 1);
         apply_settings();
         if (!audio_.open()) status_ = "No sound: the audio driver could not be opened.";
         rom_ = find_rom();
@@ -316,8 +318,8 @@ public:
     std::string run();
 
 private:
-    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Contrast, Renderer, Threads, Skip, Steering,
-                SteerFeel, FullLock, DeadZone, Quit, Items };
+    enum Item { Start, Reset, Test, Service, Sound, Volume, Filter, Contrast, Renderer, Threads, Skip, DebugInfo,
+                Steering, SteerFeel, FullLock, DeadZone, Quit, Items };
 
     void apply_settings() {
         mixer_.set_gain(settings_.muted ? 0.f : float(settings_.volume) / 100.f);
@@ -472,6 +474,7 @@ void App::menu_input(uint32_t pressed) {
     case Sound: settings_.muted ^= 1; apply_settings(); save_settings(); break;
     case Filter: settings_.sharp ^= 1; save_settings(); break;
     case Renderer: settings_.renderer ^= 1; apply_settings(); save_settings(); break;
+    case DebugInfo: settings_.debug_info ^= 1; save_settings(); break;
     case Steering: settings_.invert ^= 1; apply_settings(); save_settings(); break;
     case SteerFeel: settings_.steer_smooth ^= 1; apply_settings(); save_settings(); break;
     case FullLock: // half first, three quarters first, at once, round again
@@ -499,6 +502,7 @@ void App::draw_menu() {
     const char *labels[Items] = {game_ ? "RESUME GAME" : "START GAME", "RESET GAME", "TEST SWITCH", "SERVICE COIN",
         settings_.muted ? "SOUND: MUTED" : "SOUND: ON", volume, settings_.sharp ? "PICTURE: SHARP" : "PICTURE: SMOOTH",
         contrast, settings_.renderer ? "RENDERER: GPU" : "RENDERER: CPU (EXACT)", threads, skips[settings_.frame_skip],
+        settings_.debug_info ? "DEBUG INFO: ON" : "DEBUG INFO: OFF",
         settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL",
         settings_.steer_smooth ? "STEERING FEEL: SMOOTH" : "STEERING FEEL: DIRECT",
         settings_.full_lock == 1 ? "FULL LOCK: HALF FIRST"
@@ -658,7 +662,7 @@ std::string App::run() {
             perf_sum_.max_upload = std::max<uint64_t>(perf_sum_.max_upload, now_us() - before_upload);
             ++perf_sum_.presents;
             if (!connected) x360_video_text(40, 40, 2, kGold, "CONNECT CONTROLLER 1");
-            x360_video_text(8, int32_t(height_) - 24, 1, kGrey, perf_);
+            if (settings_.debug_info) x360_video_text(8, int32_t(height_) - 24, 1, kGrey, perf_);
         }
         x360_video_end(menu_ ? kMenuBackground : kBlack);
         ++presents_;

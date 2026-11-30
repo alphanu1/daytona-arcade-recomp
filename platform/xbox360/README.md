@@ -110,8 +110,9 @@ the 3D layer and its thread count, compositing), waiting for the sound
 board, and per shown frame the screen's upload and the wait for the display.
 
 **Status.** Compiles; the runtime it runs is checked big-endian (below). Not
-yet run on a console: frame rate on the Xenon is unmeasured. The menu shows
-game frames per second and sound gaps, and the log (`xsdk_log_write`, beside
+yet run on a console: frame rate on the Xenon is unmeasured. With DEBUG
+INFO on, the bottom of the screen shows game frames per second and sound
+gaps, and the log (`xsdk_log_write`, beside
 the `.xex`) records them every two seconds.
 
 ## The byte order
@@ -231,7 +232,9 @@ The menu: resume, reset, test switch, service coin, sound and volume, picture
 smooth or sharp, contrast, renderer (CPU, exact, or GPU), 3D threads (1 to 6, the CPU
 renderer's), draw every frame or every 2nd or 3rd
 (the game and its sound still run every frame; only the picture is drawn less
-often, as the other ports' frame skip), steering inverted, steering feel
+often, as the other ports' frame skip), debug info (off by default: the
+frame rate and timings on a line at the bottom of the screen; the log has
+them either way), steering inverted, steering feel
 and full lock (below), stick dead zone,
 save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
