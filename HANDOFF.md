@@ -1,5 +1,10 @@
 # Handoff
 
+## Xbox 360: FULL LOCK 3/4 FIRST, shorter first stop (2026-11-29)
+
+FULL LOCK now cycles HALF FIRST, 3/4 FIRST, AT ONCE (`Controls::set_full_lock_first`, 0.5 / 0.75 / 0); the
+first stop is held 12 frames (0.2 s, was 24) before opening to full lock over 30.
+
 ## Xbox 360: attract mode without catch-up; cloud artifacts investigated (2026-11-29)
 
 Console report: after ~3 demo loops the clouds sometimes show artifacts, and

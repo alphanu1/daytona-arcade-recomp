@@ -198,8 +198,9 @@ little with speed (Revision A's speed word); and the wheel eases toward the
 stick over a few frames. The D-pad ramps to full lock over about a quarter of
 a second. FULL LOCK: HALF FIRST (the default, smooth only): a push to the end
 of the stick's travel first takes the wheel to half lock, and only held there
-about 0.4 s does it open on to full lock, over 0.5 s more; leaving the end of
-the travel starts it again. AT ONCE: the end of the travel is full lock.
+0.2 s does it open on to full lock, over 0.5 s more; leaving the end of the
+travel starts it again. 3/4 FIRST: the same from three quarters of the lock.
+AT ONCE: the end of the travel is full lock.
 DIRECT is the stick as the wheel, as before.
 
 Name entry (Revision A, after a ranked race): the game picks one of 29

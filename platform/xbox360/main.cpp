@@ -146,7 +146,7 @@ struct Settings {
     uint8_t steer_smooth = 1;                                 // stick steering: 1 smooth (curve, eased), 0 direct
     uint8_t steer_range = 60;                                 // smooth: the lock most of the stick reaches, percent
     uint8_t contrast = 115;                                   // percent: 100 the arcade's picture (gpu/tone.h)
-    uint8_t full_lock = 1;                                    // smooth: 1 a full push reaches half lock first, then full
+    uint8_t full_lock = 1; // smooth: a full push reaches 1 half, 2 three quarters of the lock first, then full; 0 at once
 };
 static_assert(sizeof(Settings) == 12);
 
@@ -296,7 +296,7 @@ public:
         settings_.steer_smooth = std::min<uint8_t>(settings_.steer_smooth, 1);
         settings_.steer_range = uint8_t(std::clamp(int(settings_.steer_range), 30, 100) / 10 * 10);
         settings_.contrast = uint8_t(std::clamp(int(settings_.contrast), 100, 150) / 5 * 5);
-        settings_.full_lock = std::min<uint8_t>(settings_.full_lock, 1);
+        settings_.full_lock = std::min<uint8_t>(settings_.full_lock, 2);
         apply_settings();
         if (!audio_.open()) status_ = "No sound: the audio driver could not be opened.";
         rom_ = find_rom();
@@ -321,7 +321,7 @@ private:
         controls_.set_invert(settings_.invert != 0);
         controls_.set_deadzone(float(settings_.deadzone) / 100.f);
         controls_.set_smooth(settings_.steer_smooth != 0);
-        controls_.set_gradual_full_lock(settings_.full_lock != 0);
+        controls_.set_full_lock_first(settings_.full_lock == 1 ? 0.5f : settings_.full_lock == 2 ? 0.75f : 0.f);
         tone_.set_contrast(settings_.contrast);
         x360_video_set_tone(tone_.identity() ? nullptr : tone_.lut.data());
         gpu_.set_tone(tone_);
@@ -473,7 +473,11 @@ void App::menu_input(uint32_t pressed) {
     case Renderer: settings_.renderer ^= 1; apply_settings(); save_settings(); break;
     case Steering: settings_.invert ^= 1; apply_settings(); save_settings(); break;
     case SteerFeel: settings_.steer_smooth ^= 1; apply_settings(); save_settings(); break;
-    case FullLock: settings_.full_lock ^= 1; apply_settings(); save_settings(); break;
+    case FullLock: // half first, three quarters first, at once, round again
+        settings_.full_lock = uint8_t(settings_.full_lock == 1 ? 2 : settings_.full_lock == 2 ? 0 : 1);
+        apply_settings();
+        save_settings();
+        break;
     case Volume: case DeadZone: case Threads: case Skip: case SteerRange: case Contrast: break;
     case Quit: quit_ = true; break;
     default: break;
@@ -498,7 +502,10 @@ void App::draw_menu() {
         contrast, settings_.renderer ? "RENDERER: GPU" : "RENDERER: CPU (EXACT)", threads, skips[settings_.frame_skip],
         settings_.invert ? "STEERING: INVERTED" : "STEERING: NORMAL",
         settings_.steer_smooth ? "STEERING FEEL: SMOOTH" : "STEERING FEEL: DIRECT", range,
-        settings_.full_lock ? "FULL LOCK: HALF FIRST" : "FULL LOCK: AT ONCE", deadzone,
+        settings_.full_lock == 1 ? "FULL LOCK: HALF FIRST"
+        : settings_.full_lock == 2 ? "FULL LOCK: 3/4 FIRST"
+                                   : "FULL LOCK: AT ONCE",
+        deadzone,
         "SAVE AND QUIT"};
     for (int i = 0; i < Items; ++i) {
         const std::string line = std::string(i == selection_ ? "> " : "  ") + labels[i];
