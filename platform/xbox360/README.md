@@ -92,7 +92,9 @@ frame the frontend runs up to three game frames before the next shown one,
 the ones in between not drawn (`M2Board::skip_next_draw`), so the game and its
 music keep their pace and only the picture drops frames (not in the attract
 mode, Revision A's mode byte at 0x5010a0 below 0x10: there a slow frame slows
-the demo a little instead, as nobody is playing, and no time is made up); before, a slow frame
+the demo's picture a little instead, as nobody is playing, while the sound
+board still runs each frame of real time with no new commands,
+`GameLoop::silent_sound_packet`, so the music stays at 57.52 Hz); before, a slow frame
 was time lost, and the music slowed with it. Those undrawn frames skip the
 geometrizer's polygon work too (`Geo::skip_objects`, the Dreamcast's draw
 mode), about a quarter of a race frame on the console. (`x360gpucheck
