@@ -183,7 +183,10 @@ void System24Xenos::draw_back(const rt::Video &video) {
         s.run_first.push_back(uint32_t(st.size() / kVertexFloats));
         for (uint32_t i = run.first; i < run.first + run.count; ++i) {
             const S24Rect &r = frame_.rects()[i];
-            const float h = float(r.h), v = float(r.v);
+            // A 64th of a texel on: a display pixel whose centre falls exactly on the edge between two native
+            // pixels (every 15 of them at 1.875 times) then takes the right-hand one, as the CPU's floor()
+            // does, rather than either by the interpolator's rounding.
+            const float h = float(r.h) + 1.0f / 64.0f, v = float(r.v) + 1.0f / 64.0f;
             quad(float(r.x0), float(r.y0), float(r.x1), float(r.y1), (float(r.x0) + h) / 512.0f, v / 512.0f,
                  (float(r.x1) + h) / 512.0f, (v + float(r.y1 - r.y0)) / 512.0f);
         }

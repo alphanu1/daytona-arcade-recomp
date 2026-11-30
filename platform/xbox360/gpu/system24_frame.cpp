@@ -158,14 +158,20 @@ unsigned System24Texels::update(const rt::Video &video) {
 
 void compose_system24(const System24Frame &frame, const System24Texels &texels, std::vector<uint32_t> &back,
                       std::vector<uint32_t> &front) {
+    const uint32_t *textures[8];
+    for (unsigned t = 0; t < 8; ++t) textures[t] = texels.texels(t);
+    compose_system24(frame, textures, texels.palette(), back, front);
+}
+
+void compose_system24(const System24Frame &frame, const uint32_t *const textures[8], const uint32_t *palette,
+                      std::vector<uint32_t> &back, std::vector<uint32_t> &front) {
     constexpr int W = rt::Video::W, H = rt::Video::H;
-    back.assign(size_t(W) * H, frame.backdrop());
+    back.assign(size_t(W) * H, palette[0]); // pen 0, as the backdrop's quad draws it
     front.assign(size_t(W) * H, 0u);
-    const uint32_t *palette = texels.palette();
     for (int pass = 0; pass < 2; ++pass) {
         std::vector<uint32_t> &out = pass ? front : back;
         for (const S24Run &run : frame.runs()) {
-            const uint32_t *t = texels.texels(unsigned(run.layer + (pass ? 4 : 0)));
+            const uint32_t *t = textures[run.layer + (pass ? 4 : 0)];
             for (uint32_t i = run.first; i < run.first + run.count; ++i) {
                 const S24Rect &r = frame.rects()[i];
                 for (int y = r.y0; y < r.y1; ++y) {

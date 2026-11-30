@@ -1,5 +1,23 @@
 # Handoff
 
+## Xbox 360: attract mode without catch-up; cloud artifacts investigated (2026-11-29)
+
+Console report: after ~3 demo loops the clouds sometimes show artifacts, and
+the demo stutters slightly. The demo no longer catches up (mode byte 0x5010a0
+below 0x10: 0x02-0x0b in the attract loop, 0x12 and up in play): one game
+frame per shown frame there. Cloud artifacts: not reproduced off the console.
+`x360gpucheck --composite` now models the two GPU copies of the System 24
+textures (each given only the bands it missed) and composes from them: 0
+pixels differ from the CPU's layers over 30,000 attract frames (every 3rd,
+also with 2 of 3 frames undrawn as the console catches up); the composite
+pictures with and without undrawn frames are byte-identical (100 frames);
+big-endian under qemu, 40 composites over 12,000 frames are byte-identical
+to the PC's. Fixed blind: Model2Xenos read the frame's sources (sampler
+modes) after dropping them when the texture pool filled (undefined); the
+System 24 texture coordinates are a 64th of a texel on, so a display pixel
+centred exactly on the edge of two native pixels takes floor()'s, not the
+interpolator's rounding. Still open: a photo of the artifacts.
+
 ## Xbox 360: contrast, name entry, gradual full lock (2026-11-29)
 
 CONTRAST (default 115%): `gpu/tone.h`, a table applied to Model2Frame's
