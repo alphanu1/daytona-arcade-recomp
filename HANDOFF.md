@@ -1,5 +1,14 @@
 # Handoff
 
+## Xbox 360: attract music on real time (2026-11-29)
+
+With no catch-up in the attract mode the music slowed with the frame rate. `GameLoop::silent_sound_packet()`:
+a sound frame with no game frame (no UART bytes, 1/57.52 s of sound board time). In the attract mode the
+frontend runs one game frame per shown frame and a silent sound frame for each other frame of real time the
+clock counted (up to 2), so the sound board, whose music runs on its own timers, keeps 57.52 Hz; the game's
+later commands arrive later. Checked off the console: 3000 attract frames with a silent packet every 3rd
+frame run without error, each packet giving the same samples as a normal one. The perf line counts them.
+
 ## Xbox 360: FULL LOCK 3/4 FIRST, shorter first stop (2026-11-29)
 
 FULL LOCK now cycles HALF FIRST, 3/4 FIRST, AT ONCE (`Controls::set_full_lock_first`, 0.5 / 0.75 / 0); the

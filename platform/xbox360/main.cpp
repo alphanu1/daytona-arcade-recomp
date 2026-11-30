@@ -83,6 +83,7 @@ struct Perf {
     uint64_t frames = 0, total = 0, core = 0, geometry = 0, tiles = 0, raster = 0, composite = 0, video = 0;
     uint64_t sound_wait = 0, upload = 0, display_wait = 0, presents = 0;
     uint64_t caught_up = 0; // game frames run but not drawn, catching up after a slow frame
+    uint64_t sound_only = 0; // attract mode: sound frames run without a game frame
 };
 
 std::string save_dir() { return std::string("game:/save/") + kSet; }
@@ -524,10 +525,18 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
     int frames = clock_.advance(elapsed);
     // The attract mode (Revision A: the game's mode byte at 0x5010a0 below 0x10, 0x02 to 0x0b in the demo
-    // loop; play is 0x12 and up): no catching up. A slow frame there slows the demo (and its music) a little
-    // rather than skipping pictures; nobody is playing, and the clock starts again from now.
-    if (frames > 1 && std::strcmp(kSet, "daytona") == 0 && (game_->board().read_dword(0x5010a0) & 0xff) < 0x10)
+    // loop; play is 0x12 and up): no catching up. A slow frame there slows the demo's picture a little rather
+    // than skipping pictures, as nobody is playing; but the sound board still runs every frame of real time
+    // (silent_sound_packet: no new commands), so the music keeps the arcade's 57.52 Hz.
+    if (frames > 1 && std::strcmp(kSet, "daytona") == 0 && (game_->board().read_dword(0x5010a0) & 0xff) < 0x10) {
+        for (int n = 1; n < frames; ++n) {
+            const uint64_t before_submit = now_us();
+            sound_->submit(game_->silent_sound_packet());
+            perf_sum_.sound_wait += now_us() - before_submit;
+            ++perf_sum_.sound_only;
+        }
         frames = 1;
+    }
     for (int n = 0; n < frames; ++n) {
         if (n + 1 < frames) { // only the last is shown
             game_->board().skip_next_draw(n + 2 < frames);
@@ -650,12 +659,12 @@ std::string App::run() {
                 xsdk_log_write("perf: %s; ms per game frame: total %.1f = i960+TGP %.1f + geometry %.1f + video %.1f "
                                "(tiles %.1f, 3D %.1f on %d threads, composite %.1f) + sound wait %.1f; per shown "
                                "frame: upload %.1f, display wait %.1f; draw every %d; renderer %s; %llu frames caught "
-                               "up undrawn",
+                               "up undrawn, %llu sound-only",
                                perf_, q.total / n / 1e3, q.core / n / 1e3, q.geometry / n / 1e3, q.video / n / 1e3,
                                q.tiles / n / 1e3, q.raster / n / 1e3, game_->board().video().raster_threads(),
                                q.composite / n / 1e3, q.sound_wait / n / 1e3, q.upload / m / 1e3,
                                q.display_wait / m / 1e3, settings_.frame_skip + 1, gpu ? "GPU" : "CPU",
-                               (unsigned long long)q.caught_up);
+                               (unsigned long long)q.caught_up, (unsigned long long)q.sound_only);
                 if (gpu) {
                     // The GPU renderer's CPU side, per shown frame (inside upload above), and what its frame held.
                     const auto &g = gpu_.stats();
