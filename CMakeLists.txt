@@ -272,7 +272,8 @@ if(EXISTS ${GEN_DIR}/gen_table.cpp AND EXISTS ${TGP_GEN} AND EXISTS ${SND_GEN})
 
     # The Xbox 360 GPU renderer's frames against the CPU renderer's, on the game (platform/xbox360/gpu).
     add_executable(x360gpucheck tools/x360gpucheck/main.cpp platform/xbox360/gpu/model2_frame.cpp
-        platform/xbox360/gpu/model2_reference.cpp ${GEN_SOURCES} ${TGP_GEN} ${SND_GEN})
+        platform/xbox360/gpu/model2_reference.cpp platform/xbox360/gpu/system24_frame.cpp ${GEN_SOURCES} ${TGP_GEN}
+        ${SND_GEN})
     target_include_directories(x360gpucheck PRIVATE platform/xbox360 platform/vita)
     target_link_libraries(x360gpucheck PRIVATE runtime)
 

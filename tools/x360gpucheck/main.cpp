@@ -13,6 +13,7 @@
 
 #include "gpu/model2_frame.h"
 #include "gpu/model2_reference.h"
+#include "gpu/system24_frame.h"
 #include "runtime/game_loop.h"
 #include "runtime/raster.h"
 #include "../common/input_script.h"
@@ -52,7 +53,10 @@ int main(int argc, char **argv) {
         rt::GameLoop game(dir);
         if (composite) {
             game.board().video().set_external_3d(true);
-            game.board().video().set_cpu_layers(true); // as the console's frontend
+            // As the console's frontend before the GPU drew the tile layers, so Video's own layers can be
+            // compared with System24Frame's; X360_GPU_LAYERS=1: as it is now (no CPU layers: the comparison
+            // then only shows that the GPU's layers don't depend on them).
+            game.board().video().set_cpu_layers(!std::getenv("X360_GPU_LAYERS"));
         }
         if (!nvram.empty()) tools::load_nvram(game, nvram);
         tools::Script script;
@@ -60,6 +64,10 @@ int main(int argc, char **argv) {
         x360::Model2Frame frame;
         frame.set_viewport({1.0f, 0.0f, 0.0f, float(rt::Video::W), float(rt::Video::H)});
         x360::Model2Reference gpu;
+        x360::System24Frame s24_frame;
+        x360::System24Texels s24_texels;
+        std::vector<uint32_t> s24_back, s24_front;
+        unsigned s24_worst = 0;
         rt::Raster cpu;
         std::vector<uint32_t> pixels;
         double worst = 0, sum = 0;
@@ -74,10 +82,31 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (composite) {
+                // The System 24 layers as the GPU draws them (gpu/system24_frame) against the CPU's (Video's
+                // background and foreground layers, set_cpu_layers): every pixel the same.
+                s24_texels.update(video);
+                s24_frame.build(video);
+                x360::compose_system24(s24_frame, s24_texels, s24_back, s24_front);
+                {
+                    const auto &cb = video.background_layer(), &cf = video.foreground_layer();
+                    const size_t cw = cb.size() / rt::Video::H, cfw = cf.size() / rt::Video::H;
+                    unsigned back_diff = 0, front_diff = 0;
+                    for (int y = 0; y < rt::Video::H; ++y)
+                        for (int x = 0; x < rt::Video::W; ++x) {
+                            const size_t i = size_t(y) * rt::Video::W + size_t(x);
+                            back_diff += (cb[size_t(y) * cw + size_t(x)] & 0xffffffu) != (s24_back[i] & 0xffffffu);
+                            const uint32_t a = cf[size_t(y) * cfw + size_t(x)], b = s24_front[i];
+                            front_diff += (a != 0) != (b != 0) || (a & 0xffffffu) != (b & 0xffffffu);
+                        }
+                    s24_worst = std::max(s24_worst, back_diff + front_diff);
+                    std::printf("frame %llu: System 24 on the GPU: %zu rects; %u back, %u front pixels differ from the "
+                                "CPU's layers\n",
+                                (unsigned long long)f, s24_frame.rects().size(), back_diff, front_diff);
+                }
                 frame.build(video);
                 for (int pass = 0; pass < 64 && frame.stats().deferred_sources; ++pass) frame.build(video);
-                const auto &back = video.background_layer(), &front = video.foreground_layer();
-                const size_t w = back.size() / rt::Video::H, fw = front.size() / rt::Video::H;
+                const auto &back = s24_back, &front = s24_front; // the GPU's layers (checked above)
+                const size_t w = rt::Video::W, fw = rt::Video::W;
                 pixels.assign(size_t(rt::Video::W) * rt::Video::H, 0);
                 for (int y = 0; y < rt::Video::H; ++y)
                     for (int x = 0; x < rt::Video::W; ++x)
@@ -86,7 +115,7 @@ int main(int argc, char **argv) {
                 for (int y = 0; y < rt::Video::H; ++y)
                     for (int x = 0; x < rt::Video::W; ++x) {
                         const uint32_t c = front[size_t(y) * fw + size_t(x)];
-                        if (c >> 24 >= 0x80) pixels[size_t(y) * rt::Video::W + size_t(x)] = c & 0xffffffu;
+                        if (c) pixels[size_t(y) * rt::Video::W + size_t(x)] = c & 0xffffffu;
                     }
                 const std::string path = dump + "/composite" + std::to_string(f) + ".ppm";
                 if (FILE *out = std::fopen(path.c_str(), "wb")) {
@@ -143,6 +172,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (composite) std::printf("x360gpucheck: System 24 on the GPU, most pixels differing in a frame: %u\n", s24_worst);
         std::printf("x360gpucheck: last screen hash %016llx\n", (unsigned long long)game.board().video().screen_hash());
         std::printf("x360gpucheck: %u frames checked, pixels differing by more than 24: mean %.2f%%, worst %.2f%%\n",
                     checked, checked ? sum / checked * 100.0 : 0.0, worst * 100.0);

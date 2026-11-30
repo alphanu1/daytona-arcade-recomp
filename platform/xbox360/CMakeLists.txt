@@ -111,10 +111,11 @@ endif()
 
 # The frontend: the C++ main loop, the display in C, and the GPU renderer (gpu/: the frame, ROM-free and
 # host-tested, then its xsdk side).
-set(FRONTEND_SOURCES main.cpp video_xenos.c gpu/model2_frame.cpp gpu/model2_xenos.cpp)
+set(FRONTEND_SOURCES main.cpp video_xenos.c gpu/model2_frame.cpp gpu/model2_xenos.cpp gpu/system24_frame.cpp
+    gpu/system24_xenos.cpp)
 set(FRONTEND_SHADERS shaders/blit.vert shaders/blit.frag shaders/layer.frag shaders/model2.vert
     shaders/model2_flat.frag shaders/model2_flat_checker.frag shaders/model2_model.frag shaders/model2_alpha.frag
-    shaders/model2_checker.frag)
+    shaders/model2_checker.frag shaders/system24.frag)
 set(FRONTEND_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}" "${DAYTONA_ROOT}/platform/vita")
 if(DAYTONA_X360_COMPILE_CHECK)
     add_library(daytona_x360_frontend OBJECT ${FRONTEND_SOURCES})
