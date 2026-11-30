@@ -189,7 +189,7 @@ void name_entry() {
     c.sample(idle); // the wheel centred as name entry opens: symbol 15 (P)
     c.set_name_entry(true);
     right.lx = 30000; left.lx = -30000; dright.buttons = DpadRight;
-    check(c.sample(idle).steer == Controls::kNameEntrySteer[15], "name entry: starts on the game's symbol");
+    check(c.sample(idle).steer == 0x80, "name entry: the wheel stays where it was until a push");
     check(c.sample(right).steer == Controls::kNameEntrySteer[16], "name entry: a push steps one symbol");
     check(c.sample(right).steer == Controls::kNameEntrySteer[16], "name entry: held, no step at once");
     c.sample(idle);
@@ -207,15 +207,18 @@ void name_entry() {
     check(rising && Controls::kNameEntrySteer[0] >= 0x20 && Controls::kNameEntrySteer[28] <= 0xe0, "name entry: the table");
 }
 
-// Name entry against a game whose steering calibration moves the ranges (the symbol from the ADC through the
-// measured bands, shifted): the stepping still lands on each wanted symbol, END included, by the game's feedback.
+// Name entry against a simulated game: the symbol from the steering ADC through the measured ranges, moved by a
+// steering calibration; then the game's own state after the third letter, where it jumps to END and offers
+// only the back arrow (below about 0x72) and END. Pushes step from the symbol the game shows.
 void name_entry_calibrated() {
     using namespace x360;
     static const int lower[29] = {0x18, 0x35, 0x3a, 0x3e, 0x43, 0x48, 0x4c, 0x51, 0x56, 0x5b, 0x5f, 0x64, 0x69, 0x6d, 0x72,
                                   0x77, 0x86, 0x8b, 0x8f, 0x94, 0x99, 0x9e, 0xa2, 0xa7, 0xac, 0xb0, 0xb5, 0xba, 0xbf};
-    for (int shift : {0, 30, -25}) { // the game's view: symbol of (steer - shift)
+    for (int shift : {0, 30, -25}) {
+        bool letters_done = false;
         auto symbol_of = [&](int steer) {
             const int v = steer - shift;
+            if (letters_done) return v < 0x72 ? 27 : 28;
             int s = 0;
             for (int i = 0; i < 29; ++i) if (v >= lower[i]) s = i;
             return s;
@@ -225,19 +228,41 @@ void name_entry_calibrated() {
         right.lx = 30000; left.lx = -30000;
         int shown = 0, steer = 0x80;
         c.sample(idle);
-        bool ok = true;
         auto frame = [&](const Pad &p) { c.set_name_entry(true, shown); steer = c.sample(p).steer; shown = symbol_of(steer); };
+        auto pushes = [&](const Pad &p, int n) {
+            for (int k = 0; k < n; ++k) { for (int i = 0; i < 4; ++i) frame(p); for (int i = 0; i < 40; ++i) frame(idle); }
+        };
+        auto expect = [&](int want, const char *what) {
+            if (shown == want) return;
+            std::fprintf(stderr, "FAIL: name entry, ranges moved %d: %s: symbol %d, wanted %d (steer 0x%02x)\n", shift,
+                         what, shown, want, steer);
+            ++failures;
+        };
         for (int i = 0; i < 60; ++i) frame(idle);
-        ok &= shown == 15;
-        for (int k = 0; k < 14; ++k) { for (int i = 0; i < 4; ++i) frame(right); for (int i = 0; i < 40; ++i) frame(idle); }
-        ok &= shown == 28; // END
-        for (int k = 0; k < 28; ++k) { for (int i = 0; i < 4; ++i) frame(left); for (int i = 0; i < 40; ++i) frame(idle); }
-        ok &= shown == 0; // A
-        for (int k = 0; k < 7; ++k) { for (int i = 0; i < 4; ++i) frame(right); for (int i = 0; i < 40; ++i) frame(idle); }
-        ok &= shown == 7;
-        char what[96];
-        std::snprintf(what, sizeof what, "name entry: every symbol reached with the ranges moved %d", shift);
-        check(ok, what);
+        const int start = shown;
+        pushes(right, 1);
+        expect(start + 1, "one push right");
+        pushes(right, 30);
+        expect(28, "END at the right-hand end");
+        pushes(left, 1);
+        expect(27, "the back arrow");
+        pushes(left, 30);
+        expect(0, "A at the left-hand end");
+        pushes(right, 7);
+        expect(7, "7 pushes right");
+        // The third letter entered: the game jumps to END and offers the arrow and END only.
+        letters_done = true;
+        for (int i = 0; i < 20; ++i) frame(idle);
+        pushes(right, 1);
+        expect(28, "after the letters: END");
+        pushes(left, 1);
+        expect(27, "after the letters: the arrow");
+        pushes(right, 1);
+        expect(28, "after the letters: END again");
+        pushes(left, 3);
+        expect(27, "after the letters: the arrow, pushed on");
+        pushes(right, 3);
+        expect(28, "after the letters: END, pushed on");
         c.set_name_entry(false);
     }
 }
