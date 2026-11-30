@@ -206,7 +206,7 @@ void M2Board::vblank_start() {
             skip = skip || (frame_ % n != 0 && ((videocontrol_ & 1) == 0 || (frame_ + 1) % n != 0));
         }
 #endif
-#ifdef M2_GEO_SKIP_OBJECTS
+#if defined(M2_GEO_SKIP_OBJECTS) && !defined(DAYTONA_VITA_GEO_WRAPPER_INCLUDED) // not the Vita's wrapper Geo
         geo_->skip_objects = skip;
 #else
         (void)skip;
