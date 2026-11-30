@@ -19,7 +19,10 @@ constexpr uint32_t kFlatKey = 1u << 31; // a flat colour's row, not a texture's 
 
 } // namespace
 
-Model2Frame::Model2Frame() {
+Model2Frame::Model2Frame()
+    : color_cache_(kColorEntries), color_stamp_(kColorEntries, 0), palette_key_(kPaletteSlots),
+      palette_slot_row_(kPaletteSlots), palette_slot_stamp_(kPaletteSlots, 0), batch_key_(kBatchSlots),
+      batch_slot_index_(kBatchSlots), batch_slot_stamp_(kBatchSlots, 0) {
     // MAME video_start, as rt::Raster.
     for (int i = 0; i < 256; ++i) gamma_[i] = uint8_t(std::max((double(i) - 64.0) * 255.0 / 191.0, 0.0));
 }
@@ -33,7 +36,17 @@ void Model2Frame::reset() {
 }
 
 // The colour of a palette entry at this luma (0..63), as the CPU renderer's: the colour table, then gamma.
-uint32_t Model2Frame::color(uint32_t color_index, uint32_t luma, const rt::VideoMem &mem) const {
+// The same, made once a frame for each (entry, luma) used: a frame's palette rows ask for each many times.
+uint32_t Model2Frame::color(uint32_t color_index, uint32_t luma, const rt::VideoMem &mem) {
+    const uint32_t at = (color_index & 0x3ff) << 6 | (luma & 0x3f);
+    if (color_stamp_[at] != frame_stamp_) {
+        color_cache_[at] = make_color(color_index, luma, mem);
+        color_stamp_[at] = frame_stamp_;
+    }
+    return color_cache_[at];
+}
+
+uint32_t Model2Frame::make_color(uint32_t color_index, uint32_t luma, const rt::VideoMem &mem) const {
     const uint32_t c = le16(mem.palram, color_index + 0x1000) & 0x7fff;
     const uint8_t r = gamma_[le16(mem.colorxlat, (((c >> 0) & 0x1f) << 8) + luma) & 0xff];
     const uint8_t g = gamma_[le16(mem.colorxlat, 0x4000 / 2 + (((c >> 5) & 0x1f) << 8) + luma) & 0xff];
@@ -45,8 +58,9 @@ uint32_t Model2Frame::color(uint32_t color_index, uint32_t luma, const rt::Video
 // entry k = the colour of luminance step k: luma = lumaram[luma base + k] * polygon luma / 256 (the
 // Vita's palette_row). A flat polygon's: its colour at luma >> 2 in every entry (the Vita's solid_color).
 int Model2Frame::palette_row(uint32_t key, const rt::GeoPoly &poly, const rt::VideoMem &mem, bool textured) {
-    const auto found = palette_index_.find(key);
-    if (found != palette_index_.end()) return int(found->second);
+    uint32_t slot = (key * 2654435761u) >> 20; // 12 bits: kPaletteSlots
+    for (; palette_slot_stamp_[slot] == frame_stamp_; slot = (slot + 1) & (kPaletteSlots - 1))
+        if (palette_key_[slot] == key) return int(palette_slot_row_[slot]);
     const uint32_t row = palette_rows();
     if (row >= kPaletteRows) return -1;
     palette_.resize(palette_.size() + kPaletteWidth);
@@ -61,7 +75,9 @@ int Model2Frame::palette_row(uint32_t key, const rt::GeoPoly &poly, const rt::Vi
     } else {
         std::fill(out, out + kPaletteWidth, color(color_index, uint32_t(poly.luma >> 2), mem));
     }
-    palette_index_.emplace(key, row);
+    palette_key_[slot] = key;
+    palette_slot_row_[slot] = row;
+    palette_slot_stamp_[slot] = frame_stamp_;
     return int(row);
 }
 
@@ -141,7 +157,12 @@ void Model2Frame::build(const std::vector<rt::GeoPoly> &polys, int windows, cons
     vertices_.clear();
     batches_.clear();
     palette_.clear();
-    palette_index_.clear();
+    if (++frame_stamp_ == 0) { // a new frame's stamp; after 2^32 frames, the stamps start again from clean
+        std::fill(color_stamp_.begin(), color_stamp_.end(), 0u);
+        std::fill(palette_slot_stamp_.begin(), palette_slot_stamp_.end(), 0u);
+        std::fill(batch_slot_stamp_.begin(), batch_slot_stamp_.end(), 0u);
+        frame_stamp_ = 1;
+    }
     if (mem.tex_generation != tex_generation_) {
         // Texture RAM was written since the sources were made: make them again from what it holds now.
         if (!sources_.empty()) ++stats_.source_resets;
@@ -166,15 +187,13 @@ void Model2Frame::build(const std::vector<rt::GeoPoly> &polys, int windows, cons
     // (2 scale / H) (y w).
     const float ax = 2.0f * vp.off_x / vp.width - 1.0f, bx = 2.0f * vp.scale / vp.width;
     const float ay = 1.0f - 2.0f * vp.off_y / vp.height, by = 2.0f * vp.scale / vp.height;
-    auto display_x = [&](int x) { return int(std::lround(vp.off_x + float(x) * vp.scale)); };
-    auto display_y = [&](int y) { return int(std::lround(vp.off_y + float(y) * vp.scale)); };
+    // Rounded to the nearest (never negative: lround's, without its library call).
+    auto display_x = [&](int x) { return int(vp.off_x + float(x) * vp.scale + 0.5f); };
+    auto display_y = [&](int y) { return int(vp.off_y + float(y) * vp.scale + 0.5f); };
 
     // Polygons gathered per batch first (program, source, clip), then written batch by batch. The order of the
     // batches does not change the picture: each polygon has its own depth, and nothing is blended.
-    struct Ref { size_t poly; float u_scale, v_scale, p, t; };
-    struct Pending { GpuBatch batch; std::vector<Ref> refs; };
-    std::vector<Pending> pending;
-    std::unordered_map<uint64_t, size_t> pending_index;
+    pending_used_ = 0;
 
     for (size_t pi = 0; pi < polys.size(); ++pi) {
         const rt::GeoPoly &poly = polys[pi];
@@ -215,16 +234,24 @@ void Model2Frame::build(const std::vector<rt::GeoPoly> &polys, int windows, cons
         const int x0 = display_x(l), x1 = display_x(r + 1), y0 = display_y(t), y1 = display_y(b + 1);
         const uint64_t batch_key = uint64_t(program) | uint64_t(uint32_t(source + 1) & 0xffffu) << 8 |
                                    uint64_t(l) << 24 | uint64_t(t) << 34 | uint64_t(r) << 44 | uint64_t(b) << 54;
-        auto at = pending_index.find(batch_key);
-        if (at == pending_index.end()) {
-            at = pending_index.emplace(batch_key, pending.size()).first;
-            pending.push_back({GpuBatch{program, source, x0, y0, x1, y1, 0, 0}, {}});
+        uint32_t slot = uint32_t((batch_key * 0x9e3779b97f4a7c15ull) >> 50); // 14 bits: kBatchSlots
+        while (batch_slot_stamp_[slot] == frame_stamp_ && batch_key_[slot] != batch_key)
+            slot = (slot + 1) & (kBatchSlots - 1);
+        if (batch_slot_stamp_[slot] != frame_stamp_) {
+            batch_key_[slot] = batch_key;
+            batch_slot_index_[slot] = uint32_t(pending_used_);
+            batch_slot_stamp_[slot] = frame_stamp_;
+            if (pending_used_ == pending_.size()) pending_.emplace_back();
+            Pending &pb = pending_[pending_used_++];
+            pb.batch = GpuBatch{program, source, x0, y0, x1, y1, 0, 0};
+            pb.refs.clear();
         }
         const float lod_bias = textured(program) ? float(poly.texlod) / 128.0f : 0.0f;
-        pending[at->second].refs.push_back({pi, u_scale, v_scale, p, lod_bias});
+        pending_[batch_slot_index_[slot]].refs.push_back({pi, u_scale, v_scale, p, lod_bias});
     }
 
-    for (Pending &pb : pending) {
+    for (size_t bi = 0; bi < pending_used_; ++bi) {
+        const Pending &pb = pending_[bi];
         GpuBatch batch = pb.batch;
         batch.first = uint32_t(vertices_.size());
         for (const Ref &ref : pb.refs) {
