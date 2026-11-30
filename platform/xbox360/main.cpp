@@ -83,7 +83,7 @@ struct Perf {
     uint64_t frames = 0, total = 0, core = 0, geometry = 0, tiles = 0, raster = 0, composite = 0, video = 0;
     uint64_t sound_wait = 0, upload = 0, display_wait = 0, presents = 0;
     uint64_t caught_up = 0; // game frames run but not drawn, catching up after a slow frame
-    uint64_t sound_only = 0; // attract mode: sound frames run without a game frame
+    uint64_t sound_only = 0; // attract mode and name entry: sound frames run without a game frame
 };
 
 std::string save_dir() { return std::string("game:/save/") + kSet; }
@@ -519,10 +519,12 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
     int frames = clock_.advance(elapsed);
     // The attract mode (Revision A: the game's mode byte at 0x5010a0 below 0x10, 0x02 to 0x0b in the demo
-    // loop; play is 0x12 and up): no catching up. A slow frame there slows the demo's picture a little rather
-    // than skipping pictures, as nobody is playing; but the sound board still runs every frame of real time
+    // loop; play is 0x12 and up) and the high-score name entry (0x1e): no catching up. A slow frame there slows
+    // the picture (and the name entry's countdown) a little rather than running extra game frames, as nothing
+    // there needs the game's time; but the sound board still runs every frame of real time
     // (silent_sound_packet: no new commands), so the music keeps the arcade's 57.52 Hz.
-    if (frames > 1 && std::strcmp(kSet, "daytona") == 0 && (game_->board().read_dword(0x5010a0) & 0xff) < 0x10) {
+    const uint32_t mode = game_->board().read_dword(0x5010a0) & 0xff;
+    if (frames > 1 && std::strcmp(kSet, "daytona") == 0 && (mode < 0x10 || mode == 0x1e)) {
         for (int n = 1; n < frames; ++n) {
             const uint64_t before_submit = now_us();
             sound_->submit(game_->silent_sound_packet());

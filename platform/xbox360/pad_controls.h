@@ -72,30 +72,64 @@ public:
         if (dpad) target = float(bool(pad.buttons & DpadRight)) - float(bool(pad.buttons & DpadLeft));
         if (invert_) target = -target;
         if (name_entry_) {
-            // Name entry (Revision A): the wheel's position picks one of 29 symbols, about 5 ADC steps each
-            // (kNameEntrySteer), too fine to hold with a stick. Here a push left or right moves one symbol, held
-            // it repeats, and the wheel is set to the middle of that symbol's range.
+            // Name entry (Revision A): the wheel's position picks the symbol the game shows, too finely to hold
+            // with a stick (about 5 ADC steps a letter). Here a push left or right (held, it repeats) moves the
+            // wheel that way until the game shows another symbol, a little into its range, and the wheel stays
+            // there; if nothing comes that way, the wheel goes back. Going by what the game shows matters: the
+            // game moves the selection itself (after the third letter it jumps to END and offers only the back
+            // arrow, below about 0x72, and END), and the game's steering calibration (test mode) moves the ranges.
             const int dir = dpad ? (target > 0.f ? 1 : -1) : target > 0.5f ? 1 : target < -0.5f ? -1 : 0;
+            ++name_frames_;
+            const bool known = name_symbol_ >= 0 && name_frames_ > kNameSettleFrames; // the game reads the wheel
+            const int shown = known ? name_symbol_ : name_index_;
+            int step = 0;
             if (dir == 0) {
                 name_dir_ = 0;
             } else if (dir != name_dir_) {
                 name_dir_ = dir;
                 name_hold_ = 0;
-                name_index_ = std::clamp(name_index_ + dir, 0, kNameEntrySymbols - 1);
+                step = dir;
             } else if (++name_hold_ >= kNameRepeatDelay && (name_hold_ - kNameRepeatDelay) % kNameRepeatEvery == 0) {
-                name_index_ = std::clamp(name_index_ + dir, 0, kNameEntrySymbols - 1);
+                step = dir;
             }
-            // Closed loop on the symbol the game shows: the table is the factory calibration's, and the game's
-            // steering calibration (test mode) moves the ranges, which can leave a symbol, END at the right-hand
-            // end above all, out of the table's reach. While the game shows another symbol than the one wanted,
-            // the wheel moves on a step a frame (three when more than one symbol off), and stays where it is
-            // found; the first frames are left out, the game showing symbol 0 before it reads the wheel.
-            ++name_frames_;
-            if (name_symbol_ >= 0 && name_frames_ > kNameSettleFrames && name_symbol_ != name_index_) {
-                const int off = name_index_ - name_symbol_;
-                name_offset_ = std::clamp(name_offset_ + (off > 0 ? 1 : -1) * (std::abs(off) > 1 ? 3 : 1), -160, 160);
+            if (step && known && !name_chasing_) {
+                // Move the wheel the way pushed until the game shows another symbol, whatever its ranges are (a
+                // calibration's, or after the third letter only the back arrow and END). Repeats while moving wait.
+                name_chasing_ = true;
+                name_dir_move_ = step;
+                name_from_ = shown;
+                name_found_ = -1;
+                name_home_ = name_steer_;
+                name_stuck_ = 0;
+            } else if (step && !known) {
+                // The game's symbol not known yet: the table's place for the next one.
+                name_index_ = std::clamp(name_index_ + step, 0, kNameEntrySymbols - 1);
+                name_steer_ = kNameEntrySteer[name_index_];
             }
-            in.steer = uint8_t(std::clamp(int(kNameEntrySteer[name_index_]) + name_offset_, 0, 255));
+            if (name_chasing_ && name_found_ < 0) {
+                if (name_symbol_ != name_from_) {
+                    name_found_ = name_symbol_;
+                    name_extra_ = kNameInto; // a little into its range, off the edge
+                } else if (++name_stuck_ > kNameChaseFrames || name_steer_ == (name_dir_move_ > 0 ? 255 : 0)) {
+                    name_steer_ = name_home_; // nothing that way (A, END, or the arrow after the letters): back
+                    name_chasing_ = false;
+                } else {
+                    const int by = std::min(1 + name_stuck_ / 4, 4); // 1 a frame near, faster when the range is wide
+                    name_steer_ = std::clamp(name_steer_ + name_dir_move_ * by, 0, 255);
+                }
+            } else if (name_chasing_) {
+                if (name_symbol_ != name_found_) {
+                    name_steer_ -= name_dir_move_; // past it: back
+                    name_extra_ = 0;
+                } else if (name_extra_ > 0) {
+                    --name_extra_;
+                    name_steer_ = std::clamp(name_steer_ + name_dir_move_, 0, 255);
+                } else {
+                    name_chasing_ = false;
+                }
+            }
+            if (!name_chasing_ && known) name_index_ = name_symbol_;
+            in.steer = uint8_t(name_steer_);
             steer_ = 0.f; // the race after starts centred
             full_hold_ = 0;
         } else if (smooth_) {
@@ -193,7 +227,8 @@ public:
         name_symbol_ = symbol;
         if (active && !name_entry_) {
             name_frames_ = 0;
-            name_offset_ = 0;
+            name_chasing_ = false;
+            name_steer_ = last_steer_; // the wheel stays where it was until a push
             int best = 0;
             for (int i = 1; i < kNameEntrySymbols; ++i)
                 if (std::abs(int(kNameEntrySteer[i]) - int(last_steer_)) < std::abs(int(kNameEntrySteer[best]) - int(last_steer_)))
@@ -217,7 +252,11 @@ private:
     bool invert_ = false, back_used_ = false, smooth_ = false, name_entry_ = false;
     float full_first_ = 0.f;
     int full_hold_ = 0, name_index_ = 15, name_dir_ = 0, name_hold_ = 0;
-    int name_symbol_ = -1, name_frames_ = 0, name_offset_ = 0;
+    int name_symbol_ = -1, name_frames_ = 0, name_steer_ = 0x80, name_stuck_ = 0;
+    bool name_chasing_ = false;
+    static constexpr int kNameChaseFrames = 90; // 1.5 s
+    int name_dir_move_ = 0, name_from_ = 0, name_found_ = -1, name_home_ = 0x80, name_extra_ = 0;
+    static constexpr int kNameInto = 2;
     static constexpr int kNameSettleFrames = 40; // the game shows symbol 0 for its first ~30 frames
     uint8_t last_steer_ = 0x80;
 };

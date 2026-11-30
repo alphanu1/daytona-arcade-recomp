@@ -1,5 +1,25 @@
 # Handoff
 
+## Xbox 360: name entry's music on real time like the attract mode (2026-11-29)
+
+Console report: the music on the high-score name entry lagged. It had the race's pacing: up to three game
+frames per shown frame after a slow one, each a full game frame, so a slow stretch cost more and the music
+fell behind once past three. The name entry (mode byte 0x1e) now takes the attract mode's: one game frame per
+shown frame, and a silent sound packet (`GameLoop::silent_sound_packet`, cheap) for each other frame of real
+time, so the sound board keeps 57.52 Hz. A slow frame slows the entry's countdown a little instead.
+
+## Xbox 360: name entry's arrow and END after the third letter (2026-11-29)
+
+Console report: after three letters the highlight sat on the back arrow and couldn't go to END. Found in the
+emulator: after the third letter the game jumps the selection to END and from then on offers only the arrow
+(wheel below about 0x72) and END, so the letter table's places no longer apply and the old loop, chasing the
+table, stuck on the arrow. Now a push moves the wheel that way (1 ADC step a frame, faster after 4 frames)
+until the game shows a different symbol, 2 steps into it, and stops; with nothing that way within 1.5 s or
+at the end of the travel the wheel goes back. Checked on the game (scratch tool, three letters entered with
+the accelerator): left gives the arrow, right END, repeated pushes stay, the accelerator on END ends the
+entry, on the arrow takes the letter back, and pushes then step the letters one at a time again. The unit
+test simulates this state and the moved calibrations.
+
 ## Xbox 360: attract music on real time (2026-11-29)
 
 With no catch-up in the attract mode the music slowed with the frame rate. `GameLoop::silent_sound_packet()`:

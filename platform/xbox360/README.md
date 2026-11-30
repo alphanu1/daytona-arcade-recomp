@@ -91,8 +91,9 @@ Pacing: the game runs at the arcade's 57.52 Hz by the clock. After a slow
 frame the frontend runs up to three game frames before the next shown one,
 the ones in between not drawn (`M2Board::skip_next_draw`), so the game and its
 music keep their pace and only the picture drops frames (not in the attract
-mode, Revision A's mode byte at 0x5010a0 below 0x10: there a slow frame slows
-the demo's picture a little instead, as nobody is playing, while the sound
+mode, Revision A's mode byte at 0x5010a0 below 0x10, or the high-score name
+entry, 0x1e: there a slow frame slows the picture, and the name entry's
+countdown, a little instead, while the sound
 board still runs each frame of real time with no new commands,
 `GameLoop::silent_sound_packet`, so the music stays at 57.52 Hz); before, a slow frame
 was time lost, and the music slowed with it. Those undrawn frames skip the
@@ -206,15 +207,17 @@ AT ONCE: the end of the travel is full lock.
 DIRECT is the stick as the wheel, as before.
 
 Name entry (Revision A, after a ranked race): the game picks one of 29
-symbols from the wheel's position, about 5 ADC steps each, too fine to hold
-with a stick. While it shows name entry (its mode byte at 0x5010a0 is 0x1e)
-a push left or right moves exactly one symbol (held, it repeats after 0.3 s,
-about 10 a second), with the stick or the D-pad, and the frontend sets the
-wheel to the middle of that symbol's range, measured from the game for every
-ADC value (`pad_controls.h`, `kNameEntrySteer`), then checks the symbol the
-game shows (0x501394) and moves the wheel on until it is the one wanted, so
-every symbol, END included, is reached whatever the game's steering
-calibration.
+symbols (A-Z, '.', the back arrow, END) from the wheel's position, about 5
+ADC steps each, too fine to hold with a stick. While it shows name entry (its
+mode byte at 0x5010a0 is 0x1e) a push left or right, with the stick or the
+D-pad, moves exactly one symbol (held, it repeats after 0.3 s, about 10 a
+second): the frontend moves the wheel that way until the game shows another
+symbol (0x501394), a little into its range, and stops there; if nothing comes
+that way it puts the wheel back. So it follows the game, whatever the steering
+calibration, and after the third letter, when the game jumps to END and offers
+only the back arrow (wheel below about 0x72) and END, left is the arrow and
+right is END. The accelerator enters the symbol: END ends the entry, the arrow
+takes the last letter back.
 
 CONTRAST (100% to 150%, 115% by default): every colour channel stretched
 around the middle grey, `out = 128 + (in - 128) * percent / 100`, in both
