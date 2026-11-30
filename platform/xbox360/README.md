@@ -95,7 +95,9 @@ mode, Revision A's mode byte at 0x5010a0 below 0x10, or the high-score name
 entry, 0x1e: there a slow frame slows the picture, and the name entry's
 countdown, a little instead, while the sound
 board still runs each frame of real time with no new commands,
-`GameLoop::silent_sound_packet`, so the music stays at 57.52 Hz); before, a slow frame
+`GameLoop::silent_sound_packet`, counted on its own clock so even a stall
+longer than the catch-up's three frames, up to a quarter second, costs the
+music nothing: the music stays at 57.52 Hz); before, a slow frame
 was time lost, and the music slowed with it. Those undrawn frames skip the
 geometrizer's polygon work too (`Geo::skip_objects`, the Dreamcast's draw
 mode), about a quarter of a race frame on the console. (`x360gpucheck
