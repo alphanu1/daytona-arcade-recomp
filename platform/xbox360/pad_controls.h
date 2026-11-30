@@ -85,7 +85,17 @@ public:
             } else if (++name_hold_ >= kNameRepeatDelay && (name_hold_ - kNameRepeatDelay) % kNameRepeatEvery == 0) {
                 name_index_ = std::clamp(name_index_ + dir, 0, kNameEntrySymbols - 1);
             }
-            in.steer = kNameEntrySteer[name_index_];
+            // Closed loop on the symbol the game shows: the table is the factory calibration's, and the game's
+            // steering calibration (test mode) moves the ranges, which can leave a symbol, END at the right-hand
+            // end above all, out of the table's reach. While the game shows another symbol than the one wanted,
+            // the wheel moves on a step a frame (three when more than one symbol off), and stays where it is
+            // found; the first frames are left out, the game showing symbol 0 before it reads the wheel.
+            ++name_frames_;
+            if (name_symbol_ >= 0 && name_frames_ > kNameSettleFrames && name_symbol_ != name_index_) {
+                const int off = name_index_ - name_symbol_;
+                name_offset_ = std::clamp(name_offset_ + (off > 0 ? 1 : -1) * (std::abs(off) > 1 ? 3 : 1), -160, 160);
+            }
+            in.steer = uint8_t(std::clamp(int(kNameEntrySteer[name_index_]) + name_offset_, 0, 255));
             steer_ = 0.f; // the race after starts centred
             full_hold_ = 0;
         } else if (smooth_) {
@@ -168,8 +178,8 @@ public:
     float full_lock_first() const { return full_first_; }
     static constexpr int kFullLockDelay = 12, kFullLockFrames = 30; // the first stop 0.2 s, then full in 0.5 s more
 
-    // Revision A's name entry: 29 symbols (A to Z, then three more), each picked by a range of the steering
-    // ADC, measured with the game (tools: the symbol at 0x501394 for every ADC value 0x18 to 0xe8). The middle
+    // Revision A's name entry: 29 symbols (A to Z, '.', the back arrow, END), each picked by a range of the
+    // steering ADC, measured with the game (factory steering calibration) (tools: the symbol at 0x501394 for every ADC value 0x18 to 0xe8). The middle
     // of each range; the centre (symbol 15, P) and both ends are wider.
     static constexpr int kNameEntrySymbols = 29;
     static constexpr uint8_t kNameEntrySteer[kNameEntrySymbols] = {
@@ -178,8 +188,12 @@ public:
     static constexpr int kNameRepeatDelay = 18, kNameRepeatEvery = 6; // held: repeats after 0.3 s, ~10 a second
     // While the game shows name entry (the frontend reads it from work RAM). The stepping starts on the symbol
     // the wheel was on as it opened (the game shows symbol 0 for its first frames, then reads the wheel).
-    void set_name_entry(bool active) {
+    // `symbol`: the one the game shows now (work RAM), -1 if unknown (then the table alone).
+    void set_name_entry(bool active, int symbol = -1) {
+        name_symbol_ = symbol;
         if (active && !name_entry_) {
+            name_frames_ = 0;
+            name_offset_ = 0;
             int best = 0;
             for (int i = 1; i < kNameEntrySymbols; ++i)
                 if (std::abs(int(kNameEntrySteer[i]) - int(last_steer_)) < std::abs(int(kNameEntrySteer[best]) - int(last_steer_)))
@@ -203,6 +217,8 @@ private:
     bool invert_ = false, back_used_ = false, smooth_ = false, name_entry_ = false;
     float full_first_ = 0.f;
     int full_hold_ = 0, name_index_ = 15, name_dir_ = 0, name_hold_ = 0;
+    int name_symbol_ = -1, name_frames_ = 0, name_offset_ = 0;
+    static constexpr int kNameSettleFrames = 40; // the game shows symbol 0 for its first ~30 frames
     uint8_t last_steer_ = 0x80;
 };
 } // namespace x360

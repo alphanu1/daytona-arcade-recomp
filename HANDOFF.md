@@ -1,5 +1,15 @@
 # Handoff
 
+## Xbox 360: name entry reaches END whatever the steering calibration (2026-11-29)
+
+Console report: END (the last of the 29 symbols: A-Z, '.', back arrow, END) couldn't be reached. In the
+emulator, with the factory EEPROM, the table's 0xd2 is END and the accelerator then ends the entry (start
+ends it at once). The table is the factory calibration's; test mode's steering calibration moves the ranges,
+and END is at the right-hand end. Now closed loop: `Controls::set_name_entry(active, symbol)` gets the
+symbol the game shows (0x501394), and after 40 frames (it shows 0 for ~30 before reading the wheel) moves
+the wheel 1 (3 if more than one symbol off) ADC step a frame until the game shows the wanted symbol, kept as
+an offset. Tested with the ranges moved +30 and -25: A, END and every step between reached.
+
 ## Xbox 360: FULL LOCK 3/4 FIRST, shorter first stop (2026-11-29)
 
 FULL LOCK now cycles HALF FIRST, 3/4 FIRST, AT ONCE (`Controls::set_full_lock_first`, 0.5 / 0.75 / 0); the
