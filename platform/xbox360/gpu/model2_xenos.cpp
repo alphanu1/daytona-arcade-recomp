@@ -196,11 +196,8 @@ void Model2Xenos::draw(const rt::Video &video) {
         s.uploaded[id] = 1;
         ++stats_.uploaded_sources;
     }
-    if (full) {
-        // This frame draws what fits; the next makes every source again into an empty pool.
+    if (full) // this frame draws what fits; the next makes every source again into an empty pool (below)
         xsdk_log_write("gpu renderer: the texture pool is full (%zu sources): starting it again", sources);
-        frame_.reset();
-    }
 
     // This frame's palettes and vertices, in the buffers the GPU is done with.
     const uint32_t b = s.next;
@@ -258,6 +255,8 @@ void Model2Xenos::draw(const rt::Video &video) {
             xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_LIST, n);
         }
     }
+    // Dropped only now: the batches above read the sources' sampler modes (frame_.source).
+    if (full) frame_.reset();
     // What follows (the front layer, the text) draws over everything, as before.
     xsdk_gpu_set_depth_stencil(&s.depth_off);
     xsdk_gpu_set_scissor(0, 0, uint32_t(frame_.viewport().width), uint32_t(frame_.viewport().height));

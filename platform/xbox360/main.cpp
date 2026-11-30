@@ -515,7 +515,12 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
     // The Guide or one of XAM's dialogs over the title: the game waits (xsdk docs/GUIDE.md, "Saves, the user and
     // XAM's dialogs").
     if (xsdk_system_ui_open() || !connected) { clock_.reset(); return; }
-    const int frames = clock_.advance(elapsed);
+    int frames = clock_.advance(elapsed);
+    // The attract mode (Revision A: the game's mode byte at 0x5010a0 below 0x10, 0x02 to 0x0b in the demo
+    // loop; play is 0x12 and up): no catching up. A slow frame there slows the demo (and its music) a little
+    // rather than skipping pictures; nobody is playing, and the clock starts again from now.
+    if (frames > 1 && std::strcmp(kSet, "daytona") == 0 && (game_->board().read_dword(0x5010a0) & 0xff) < 0x10)
+        frames = 1;
     for (int n = 0; n < frames; ++n) {
         if (n + 1 < frames) { // only the last is shown
             game_->board().skip_next_draw(n + 2 < frames);

@@ -89,5 +89,8 @@ private:
 // back: pen 0, then the back texels of each rect, layer 3 to 0; front: 0 (see-through), then the front texels.
 void compose_system24(const System24Frame &frame, const System24Texels &texels, std::vector<uint32_t> &back,
                       std::vector<uint32_t> &front);
+// The same from any copy of the textures (8 of 512x512) and the palette, as a GPU copy holds them.
+void compose_system24(const System24Frame &frame, const uint32_t *const textures[8], const uint32_t *palette,
+                      std::vector<uint32_t> &back, std::vector<uint32_t> &front);
 
 } // namespace x360

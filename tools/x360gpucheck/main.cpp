@@ -68,6 +68,9 @@ int main(int argc, char **argv) {
         x360::System24Texels s24_texels;
         std::vector<uint32_t> s24_back, s24_front;
         unsigned s24_worst = 0;
+        struct S24Copy { std::vector<uint32_t> textures[8], palette; };
+        S24Copy s24_copies[2];
+        unsigned s24_copy = 0;
         rt::Raster cpu;
         std::vector<uint32_t> pixels;
         double worst = 0, sum = 0;
@@ -79,6 +82,12 @@ int main(int argc, char **argv) {
             const rt::Video &video = game.board().video();
             if (f < from || (f - from) % every) {
                 frame.build(video); // keeps the texture cache as the console's does
+                if (std::getenv("X360_SOURCE_LOG") && (frame.stats().source_resets || frame.stats().deferred_sources ||
+                                                       frame.stats().skip_texture))
+                    std::printf("frame %llu: %u source resets, %u new, %u deferred, %u polygons without texture, %zu "
+                                "sources\n",
+                                (unsigned long long)f, frame.stats().source_resets, frame.stats().new_sources,
+                                frame.stats().deferred_sources, frame.stats().skip_texture, frame.source_count());
                 continue;
             }
             if (composite) {
@@ -86,7 +95,24 @@ int main(int argc, char **argv) {
                 // background and foreground layers, set_cpu_layers): every pixel the same.
                 s24_texels.update(video);
                 s24_frame.build(video);
-                x360::compose_system24(s24_frame, s24_texels, s24_back, s24_front);
+                // As the console holds them: two GPU copies, taking turns, each given only the bands it missed.
+                s24_copy ^= 1u;
+                {
+                    auto &copy = s24_copies[s24_copy];
+                    for (unsigned t = 0; t < x360::System24Texels::kTextures; ++t) {
+                        if (copy.textures[t].empty()) copy.textures[t].assign(512u * 512u, 0xdeadbeefu);
+                        for (unsigned band = 0; band < x360::System24Texels::kBands; ++band)
+                            if (s24_texels.band_dirty(s24_copy, t, band))
+                                std::copy_n(s24_texels.texels(t) + band * 8u * 512u, 8u * 512u,
+                                            copy.textures[t].begin() + band * 8u * 512u);
+                    }
+                    if (copy.palette.empty() || s24_texels.palette_dirty(s24_copy))
+                        copy.palette.assign(s24_texels.palette(), s24_texels.palette() + 8192);
+                    s24_texels.taken(s24_copy);
+                    const uint32_t *textures[8];
+                    for (unsigned t = 0; t < 8; ++t) textures[t] = copy.textures[t].data();
+                    x360::compose_system24(s24_frame, textures, copy.palette.data(), s24_back, s24_front);
+                }
                 {
                     const auto &cb = video.background_layer(), &cf = video.foreground_layer();
                     const size_t cw = cb.size() / rt::Video::H, cfw = cf.size() / rt::Video::H;
