@@ -211,7 +211,10 @@ with a stick. While it shows name entry (its mode byte at 0x5010a0 is 0x1e)
 a push left or right moves exactly one symbol (held, it repeats after 0.3 s,
 about 10 a second), with the stick or the D-pad, and the frontend sets the
 wheel to the middle of that symbol's range, measured from the game for every
-ADC value (`pad_controls.h`, `kNameEntrySteer`).
+ADC value (`pad_controls.h`, `kNameEntrySteer`), then checks the symbol the
+game shows (0x501394) and moves the wheel on until it is the one wanted, so
+every symbol, END included, is reached whatever the game's steering
+calibration.
 
 CONTRAST (100% to 150%, 115% by default): every colour channel stretched
 around the middle grey, `out = 128 + (in - 128) * percent / 100`, in both

@@ -550,10 +550,11 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
             speed = raw > 0 && raw < 400 ? std::max(0.f, 1.055f * float(raw) - 14.5f) / 215.f : 0.f;
         }
         controls_.set_speed(speed);
-        // Name entry (Revision A: the game's mode byte at 0x5010a0 is 0x1e):
+        // Name entry (Revision A: the game's mode byte at 0x5010a0 is 0x1e, the symbol it shows at 0x501394):
         // the stick steps from symbol to symbol instead of turning the wheel (pad_controls.h).
         if (std::strcmp(kSet, "daytona") == 0)
-            controls_.set_name_entry((game_->board().read_dword(0x5010a0) & 0xff) == 0x1e);
+            controls_.set_name_entry((game_->board().read_dword(0x5010a0) & 0xff) == 0x1e,
+                                     int(game_->board().read_dword(0x501394) & 0xff)); // the symbol shown
         const auto input = controls_.sample(wait_release_ ? x360::Pad{} : pad);
         rt::Inputs mapped;
         mapped.steer = input.steer; mapped.accel = input.accel; mapped.brake = input.brake;
