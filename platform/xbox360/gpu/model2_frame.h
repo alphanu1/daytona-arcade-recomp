@@ -22,6 +22,7 @@
 // and the sources are dropped when texture RAM is written (VideoMem::
 // tex_generation), instead of only when a new game starts.
 #pragma once
+#include "gpu/tone.h"
 #include "runtime/video.h"
 
 #include <algorithm>
@@ -103,6 +104,8 @@ public:
 
     Model2Frame();
     void set_viewport(const GpuViewport &viewport) { viewport_ = viewport; }
+    // The colours' contrast (gpu/tone.h): the palettes are made each frame, so it shows at once.
+    void set_tone(const Tone &tone) { tone_ = tone; }
     const GpuViewport &viewport() const { return viewport_; }
 
     // The frame's draw list from `video` (external 3D: Video::gpu_polys and gpu_mem, as of its last
@@ -135,6 +138,7 @@ private:
 
     GpuViewport viewport_;
     uint8_t gamma_[256];
+    Tone tone_;
     std::vector<GpuVertex> vertices_;
     std::vector<GpuBatch> batches_;
     std::vector<uint32_t> palette_;

@@ -59,6 +59,7 @@ static struct {
 	uint32_t next[LAYERS], quad_width, quad_height;
 	volatile uint32_t *quads;
 	uint32_t *staging; // TEXTURE_WIDTH x TEXTURE_HEIGHT, CPU memory
+	const uint8_t *tone; // contrast table, or NULL
 } v;
 
 // GPU memory takes 32-bit stores (xsdk docs/PITFALLS.md, "Plain stores to GPU memory").
@@ -207,8 +208,21 @@ void x360_video_layer(uint32_t layer, const uint32_t *pixels, uint32_t width, ui
 	fit_quad(width, height);
 	XsdkTexture *const texture = &v.textures[layer][v.next[layer]];
 	v.next[layer] = (v.next[layer] + 1) % TEXTURES;
-	for (uint32_t y = 0; y < height; y++)
-		memcpy(&v.staging[(size_t)y * TEXTURE_WIDTH], &pixels[(size_t)y * stride], (size_t)width * 4);
+	if (!v.tone) {
+		for (uint32_t y = 0; y < height; y++)
+			memcpy(&v.staging[(size_t)y * TEXTURE_WIDTH], &pixels[(size_t)y * stride], (size_t)width * 4);
+	} else {
+		const uint8_t *const t = v.tone;
+		for (uint32_t y = 0; y < height; y++) {
+			const uint32_t *in = &pixels[(size_t)y * stride];
+			uint32_t *out = &v.staging[(size_t)y * TEXTURE_WIDTH];
+			for (uint32_t x = 0; x < width; x++) {
+				const uint32_t c = in[x]; // alpha kept: the front layer's 0 is see-through
+				out[x] = (c & 0xff000000u) | (uint32_t)t[(c >> 16) & 0xff] << 16 | (uint32_t)t[(c >> 8) & 0xff] << 8 |
+					t[c & 0xff];
+			}
+		}
+	}
 	xsdk_texture_upload_rows(texture, 0, 0, height, v.staging, TEXTURE_WIDTH * 4);
 	xsdk_gpu_invalidate(texture->address, texture->size_bytes);
 	xsdk_gpu_set_shaders(&v.vertex, see_through ? &v.see_through : &v.pixel);
@@ -223,6 +237,11 @@ void x360_video_layer(uint32_t layer, const uint32_t *pixels, uint32_t width, ui
 void x360_video_screen(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride, bool smooth)
 {
 	x360_video_layer(0, pixels, width, height, stride, smooth, false);
+}
+
+void x360_video_set_tone(const uint8_t *lut)
+{
+	v.tone = lut;
 }
 
 void x360_video_text(int32_t x, int32_t y, uint32_t scale, uint32_t argb, const char *utf8)

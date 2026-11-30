@@ -3,6 +3,7 @@
 #include "pad_controls.h"
 #include "audio_mixer.h"
 #include "cabinet_defaults.h"
+#include "gpu/tone.h"
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -147,6 +148,67 @@ void steering() {
     check(lock(c.sample(full)) == 1.f, "direct: the stick is the wheel");
 }
 
+// Gradual full lock: a full push settles at half lock, then opens to full lock while held; leaving the end of
+// the travel starts it again.
+void full_lock() {
+    using namespace x360;
+    auto lock = [](const Input &in) { return (int(in.steer) - 128) / 96.f; };
+    Controls c;
+    c.set_smooth(true);
+    c.set_gradual_full_lock(true);
+    Pad full; full.lx = 32767;
+    float l = 0;
+    for (int i = 0; i < 20; ++i) l = lock(c.sample(full));
+    check(l > 0.3f && l < 0.55f, "full lock: a fresh full push heads for half lock");
+    for (int i = 0; i < 120; ++i) l = lock(c.sample(full));
+    check(l > 0.97f, "full lock: held, it opens to full lock");
+    Pad mid; mid.lx = 20000;
+    for (int i = 0; i < 60; ++i) c.sample(mid);
+    for (int i = 0; i < 20; ++i) l = lock(c.sample(full));
+    check(l < 0.55f, "full lock: half lock again after leaving the end of the travel");
+    c.set_gradual_full_lock(false);
+    for (int i = 0; i < 120; ++i) l = lock(c.sample(mid));
+    for (int i = 0; i < 25; ++i) l = lock(c.sample(full));
+    check(l > 0.9f, "full lock: at once when off");
+}
+
+// Name entry: pushes step one symbol, held they repeat, the wheel sits in the middle of the symbol's range.
+void name_entry() {
+    using namespace x360;
+    Controls c;
+    c.set_smooth(true);
+    Pad idle, right, left, dright;
+    c.sample(idle); // the wheel centred as name entry opens: symbol 15 (P)
+    c.set_name_entry(true);
+    right.lx = 30000; left.lx = -30000; dright.buttons = DpadRight;
+    check(c.sample(idle).steer == Controls::kNameEntrySteer[15], "name entry: starts on the game's symbol");
+    check(c.sample(right).steer == Controls::kNameEntrySteer[16], "name entry: a push steps one symbol");
+    check(c.sample(right).steer == Controls::kNameEntrySteer[16], "name entry: held, no step at once");
+    c.sample(idle);
+    check(c.sample(dright).steer == Controls::kNameEntrySteer[17], "name entry: the D-pad steps too");
+    c.sample(idle);
+    uint8_t s = 0;
+    for (int i = 0; i < Controls::kNameRepeatDelay + Controls::kNameRepeatEvery * 3; ++i) s = c.sample(left).steer;
+    check(s == Controls::kNameEntrySteer[13], "name entry: held, it repeats"); // 17, a step to 16, 3 repeats
+    for (int i = 0; i < 400; ++i) s = c.sample(left).steer;
+    check(s == Controls::kNameEntrySteer[0], "name entry: stops at the first symbol");
+    c.set_name_entry(false);
+    check(c.sample(idle).steer == 0x80, "name entry over: the wheel centred");
+    bool rising = true;
+    for (int i = 1; i < Controls::kNameEntrySymbols; ++i) rising &= Controls::kNameEntrySteer[i] > Controls::kNameEntrySteer[i - 1];
+    check(rising && Controls::kNameEntrySteer[0] >= 0x20 && Controls::kNameEntrySteer[28] <= 0xe0, "name entry: the table");
+}
+
+// Contrast: 100% leaves colours as they are; more stretches them around the middle grey, alpha kept.
+void tone() {
+    x360::Tone t;
+    check(t.identity() && t.apply(0x80123456u) == 0x80123456u, "tone: 100% is the identity");
+    t.set_contrast(115);
+    check(!t.identity() && t.lut[128] == 128 && t.lut[0] == 0 && t.lut[255] == 255 && t.lut[64] < 64 && t.lut[192] > 192,
+          "tone: 115% darkens the darks and lightens the lights");
+    check((t.apply(0x00406080u) >> 24) == 0, "tone: alpha kept (see-through stays see-through)");
+}
+
 // The single-cabinet EEPROM: the CRC the game checks (the factory EEPROM's own, 0x27f8, from the same function),
 // and the fields that make it single.
 void eeprom() {
@@ -165,6 +227,9 @@ int main() {
     audio();
     eeprom();
     steering();
+    full_lock();
+    name_entry();
+    tone();
     if (failures) std::fprintf(stderr, "xbox360_frontend: %d failures\n", failures);
     else std::printf("xbox360_frontend: all checks passed\n");
     return failures ? 1 : 0;

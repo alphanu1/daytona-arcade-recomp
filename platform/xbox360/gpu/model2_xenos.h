@@ -40,6 +40,7 @@ public:
     // Forgets the textures (a new game): the next frame makes them again.
     void reset();
     const Model2Frame &frame() const { return frame_; }
+    void set_tone(const Tone &tone) { frame_.set_tone(tone); }
     const Model2GpuStats &stats() const { return stats_; }
     void clear_timing() { stats_.build_us = stats_.upload_us = 0; } // the times are summed till then
 

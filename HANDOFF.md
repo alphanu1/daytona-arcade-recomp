@@ -1,5 +1,25 @@
 # Handoff
 
+## Xbox 360: contrast, name entry, gradual full lock (2026-11-29)
+
+CONTRAST (default 115%): `gpu/tone.h`, a table applied to Model2Frame's
+colours, System24Texels' pens and video_xenos.c's CPU screen copy (alpha kept,
+so the front layer's see-through stays). FULL LOCK: HALF FIRST: in smooth
+steering, the last 15% of the stick's travel is capped at half lock (or the
+curve's value at 85%, if more) until held at the end 24 frames, then opens
+to full over 30. Name entry, found on Revision A by finishing a race from a
+probe (`x360gpucheck`-style tool, not committed): poking the lap counters
+0x5010e0 (dword), 0x5051ee, 0x5051ef, 0x5014b9, 0x5014ba to 7 from frame 4600
+to 4800 of race_basic.txt makes the car finish at the line at ~4840, ranked
+1st, and the name entry screen follows (~5900 to 7400). The game's mode byte
+0x5010a0 is 0x1e there (unique among the race's, results', select screens'
+and attract's values); the symbol shown is 0x501394, 0-28, picked by the
+steering ADC at once (one frame) through fixed ranges (0x18-0x34 A, then
+about 5 per symbol, 0x77-0x85 P at the centre, 0xbf-0xe6 the last); the
+frontend steps a symbol per push and sets the middle of its range
+(`kNameEntrySteer`). Checked on the game: from P, 3 pushes right reach 18,
+25 left stop at 0, 8 right reach 8.
+
 ## Xbox 360: the System 24 tile layers on the GPU (2026-11-29)
 
 The console log after the cloud fix: 12 ms of CPU tile-layer bitmaps per

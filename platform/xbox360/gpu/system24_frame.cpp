@@ -149,7 +149,7 @@ unsigned System24Texels::update(const rt::Video &video) {
     }
     if (palette_generation_ != video.system24_palette_generation()) {
         for (unsigned pen = 0; pen < kPaletteWidth * kPaletteHeight; ++pen)
-            palette_[pen] = 0xff000000u | (video.system24_pen(pen) & 0xffffffu); // 0xAARRGGBB, as A8R8G8B8 takes it
+            palette_[pen] = tone_.apply(0xff000000u | (video.system24_pen(pen) & 0xffffffu)); // 0xAARRGGBB
         palette_generation_ = video.system24_palette_generation();
         for (Dirty &d : dirty_) d.palette = true;
     }

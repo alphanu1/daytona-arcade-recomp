@@ -38,7 +38,7 @@ uint32_t Model2Frame::color(uint32_t color_index, uint32_t luma, const rt::Video
     const uint8_t r = gamma_[le16(mem.colorxlat, (((c >> 0) & 0x1f) << 8) + luma) & 0xff];
     const uint8_t g = gamma_[le16(mem.colorxlat, 0x4000 / 2 + (((c >> 5) & 0x1f) << 8) + luma) & 0xff];
     const uint8_t b = gamma_[le16(mem.colorxlat, 0x8000 / 2 + (((c >> 10) & 0x1f) << 8) + luma) & 0xff];
-    return argb(r, g, b);
+    return argb(tone_.lut[r], tone_.lut[g], tone_.lut[b]);
 }
 
 // This frame's row for a palette (made on first use), -1 when the texture is full. A textured polygon's
