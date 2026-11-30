@@ -71,7 +71,24 @@ public:
         const bool dpad = pad.buttons & (DpadLeft | DpadRight);
         if (dpad) target = float(bool(pad.buttons & DpadRight)) - float(bool(pad.buttons & DpadLeft));
         if (invert_) target = -target;
-        if (smooth_) {
+        if (name_entry_) {
+            // Name entry (Revision A): the wheel's position picks one of 29 symbols, about 5 ADC steps each
+            // (kNameEntrySteer), too fine to hold with a stick. Here a push left or right moves one symbol, held
+            // it repeats, and the wheel is set to the middle of that symbol's range.
+            const int dir = dpad ? (target > 0.f ? 1 : -1) : target > 0.5f ? 1 : target < -0.5f ? -1 : 0;
+            if (dir == 0) {
+                name_dir_ = 0;
+            } else if (dir != name_dir_) {
+                name_dir_ = dir;
+                name_hold_ = 0;
+                name_index_ = std::clamp(name_index_ + dir, 0, kNameEntrySymbols - 1);
+            } else if (++name_hold_ >= kNameRepeatDelay && (name_hold_ - kNameRepeatDelay) % kNameRepeatEvery == 0) {
+                name_index_ = std::clamp(name_index_ + dir, 0, kNameEntrySymbols - 1);
+            }
+            in.steer = kNameEntrySteer[name_index_];
+            steer_ = 0.f; // the race after starts centred
+            full_hold_ = 0;
+        } else if (smooth_) {
             // The desktop's gamepad steering fix (src/app/controls.cpp, docs/gamepad-steering.md): the game turns
             // the car from the wheel's position as it is, at every speed, and on the cabinet only the heavy wheel
             // limits how far a hand turns it. So most of the stick's travel reaches only `range` of the lock (on a
@@ -89,14 +106,28 @@ public:
             } else {
                 const float a = std::fabs(target);
                 const float u = std::clamp((a - 0.85f) / 0.15f, 0.f, 1.f);
-                const float curved =
+                float curved =
                     std::copysign(range_ * std::pow(a, kExpo) + (1.f - range_) * u * u * (3.f - 2.f * u), target);
+                if (gradual_full_ && a > 0.85f) {
+                    // Gradual full lock: pushed to the end of its travel, the stick first takes the wheel to half
+                    // lock (or to where the curve already was at 85% of the travel, if more), and only held there
+                    // kFullLockDelay frames does it open on to full lock, over kFullLockFrames. A full push for a quick correction then
+                    // doesn't swing the wheel all the way. Leaving the last 15% starts it again.
+                    if (a > 0.95f) full_hold_ = std::min(full_hold_ + 1, kFullLockDelay + kFullLockFrames);
+                    const float base = std::max(0.5f, range_ * std::pow(0.85f, kExpo));
+                    const float r = float(std::max(full_hold_ - kFullLockDelay, 0)) / float(kFullLockFrames);
+                    const float cap = base + (1.f - base) * r * r * (3.f - 2.f * r);
+                    curved = std::copysign(std::min(std::fabs(curved), cap), target);
+                } else {
+                    full_hold_ = 0;
+                }
                 steer_ += (curved * std::sqrt(speed_fac) - steer_) * kSmooth * speed_fac;
             }
         } else {
             steer_ = target;
         }
-        in.steer = uint8_t(std::lround(128.f + 96.f * std::clamp(steer_, -1.f, 1.f)));
+        if (!name_entry_) in.steer = uint8_t(std::lround(128.f + 96.f * std::clamp(steer_, -1.f, 1.f)));
+        last_steer_ = in.steer;
         in.accel = uint8_t(std::lround(32.f + 192.f * trigger(pad.right_trigger)));
         in.brake = uint8_t(std::lround(32.f + 192.f * trigger(pad.left_trigger)));
         // Shift on presses only, however many board frames run per sample.
@@ -129,6 +160,33 @@ public:
     float range() const { return range_; }
     // The car's speed for the next samples, 0 at rest, 1 at about 215 km/h (0 when unknown).
     void set_speed(float value) { speed_ = value; }
+    // Smooth: a full push reaches half lock first and full lock only held (see sample).
+    void set_gradual_full_lock(bool value) { gradual_full_ = value; }
+    bool gradual_full_lock() const { return gradual_full_; }
+    static constexpr int kFullLockDelay = 24, kFullLockFrames = 30; // half lock for 0.4 s, then full in 0.5 s more
+
+    // Revision A's name entry: 29 symbols (A to Z, then three more), each picked by a range of the steering
+    // ADC, measured with the game (tools: the symbol at 0x501394 for every ADC value 0x18 to 0xe8). The middle
+    // of each range; the centre (symbol 15, P) and both ends are wider.
+    static constexpr int kNameEntrySymbols = 29;
+    static constexpr uint8_t kNameEntrySteer[kNameEntrySymbols] = {
+        0x26, 0x37, 0x3b, 0x40, 0x45, 0x49, 0x4e, 0x53, 0x58, 0x5c, 0x61, 0x66, 0x6a, 0x6f, 0x74,
+        0x7e, 0x88, 0x8c, 0x91, 0x96, 0x9b, 0x9f, 0xa4, 0xa9, 0xad, 0xb2, 0xb7, 0xbc, 0xd2};
+    static constexpr int kNameRepeatDelay = 18, kNameRepeatEvery = 6; // held: repeats after 0.3 s, ~10 a second
+    // While the game shows name entry (the frontend reads it from work RAM). The stepping starts on the symbol
+    // the wheel was on as it opened (the game shows symbol 0 for its first frames, then reads the wheel).
+    void set_name_entry(bool active) {
+        if (active && !name_entry_) {
+            int best = 0;
+            for (int i = 1; i < kNameEntrySymbols; ++i)
+                if (std::abs(int(kNameEntrySteer[i]) - int(last_steer_)) < std::abs(int(kNameEntrySteer[best]) - int(last_steer_)))
+                    best = i;
+            name_index_ = best;
+            name_dir_ = 0;
+        }
+        name_entry_ = active;
+    }
+    bool name_entry() const { return name_entry_; }
     bool invert() const { return invert_; }
 
 private:
@@ -139,6 +197,8 @@ private:
     uint32_t held_ = 0;
     int gear_ = 1;
     float deadzone_ = 0.15f, range_ = 0.6f, speed_ = 0.f, steer_ = 0.f;
-    bool invert_ = false, back_used_ = false, smooth_ = false;
+    bool invert_ = false, back_used_ = false, smooth_ = false, gradual_full_ = false, name_entry_ = false;
+    int full_hold_ = 0, name_index_ = 15, name_dir_ = 0, name_hold_ = 0;
+    uint8_t last_steer_ = 0x80;
 };
 } // namespace x360

@@ -19,6 +19,7 @@
 // and which 8-line bands changed, so each GPU copy is brought up to date
 // with the bands it missed.
 #pragma once
+#include "gpu/tone.h"
 #include "runtime/video.h"
 
 #include <array>
@@ -57,6 +58,11 @@ public:
     unsigned update(const rt::Video &video);
     void set_copies(unsigned copies) { dirty_.assign(copies, Dirty{}), mark_all(); }
     void reset() { generation_ = palette_generation_ = UINT64_MAX; } // the next update rewrites everything
+    // The pens' contrast (gpu/tone.h); a change rewrites the palette at the next update.
+    void set_tone(const Tone &tone) {
+        if (tone.percent != tone_.percent) palette_generation_ = UINT64_MAX;
+        tone_ = tone;
+    }
 
     const uint32_t *texels(unsigned texture) const { return texels_[texture].data(); }
     const uint32_t *palette() const { return palette_.data(); }
@@ -76,6 +82,7 @@ private:
     std::vector<uint32_t> palette_;
     std::vector<Dirty> dirty_;
     uint64_t generation_ = UINT64_MAX, palette_generation_ = UINT64_MAX;
+    Tone tone_;
 };
 
 // What the GPU draws, on the CPU (tests): the layers as the console composes them, native pixels.

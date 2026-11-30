@@ -194,15 +194,32 @@ STEERING RANGE of the lock (60% by default, 30 to 100%) on a curve, so small
 pushes turn little; the last 15% opens up to full lock; the lock shrinks a
 little with speed (Revision A's speed word); and the wheel eases toward the
 stick over a few frames. The D-pad ramps to full lock over about a quarter of
-a second. DIRECT is the stick as the wheel, as before. Settings files from
+a second. FULL LOCK: HALF FIRST (the default, smooth only): a push to the end
+of the stick's travel first takes the wheel to half lock, and only held there
+about 0.4 s does it open on to full lock, over 0.5 s more; leaving the end of
+the travel starts it again. AT ONCE: the end of the travel is full lock.
+DIRECT is the stick as the wheel, as before.
+
+Name entry (Revision A, after a ranked race): the game picks one of 29
+symbols from the wheel's position, about 5 ADC steps each, too fine to hold
+with a stick. While it shows name entry (its mode byte at 0x5010a0 is 0x1e)
+a push left or right moves exactly one symbol (held, it repeats after 0.3 s,
+about 10 a second), with the stick or the D-pad, and the frontend sets the
+wheel to the middle of that symbol's range, measured from the game for every
+ADC value (`pad_controls.h`, `kNameEntrySteer`).
+
+CONTRAST (100% to 150%, 115% by default): every colour channel stretched
+around the middle grey, `out = 128 + (in - 128) * percent / 100`, in both
+renderers (the GPU renderer's palettes, the CPU renderer's screen), so the
+arcade's light, low-contrast picture looks firmer; 100% is the arcade's. Settings files from
 older builds keep their values; new settings take their defaults.
 
 The menu: resume, reset, test switch, service coin, sound and volume, picture
-smooth or sharp, renderer (CPU, exact, or GPU), 3D threads (1 to 6, the CPU
+smooth or sharp, contrast, renderer (CPU, exact, or GPU), 3D threads (1 to 6, the CPU
 renderer's), draw every frame or every 2nd or 3rd
 (the game and its sound still run every frame; only the picture is drawn less
-often, as the other ports' frame skip), steering inverted, steering feel and
-range (below), stick dead zone,
+often, as the other ports' frame skip), steering inverted, steering feel,
+range and full lock (below), stick dead zone,
 save and quit. Settings,
 the I/O board's EEPROM and backup RAM are saved in `save/<set>/` beside the
 `.xex`, every five seconds while they change and on leaving. Revision A with no saved

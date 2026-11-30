@@ -36,6 +36,7 @@ public:
     void draw_back(const rt::Video &video);
     // The same rectangles' front layers (after draw_back, in the same frame).
     void draw_front();
+    void set_tone(const Tone &tone) { texels_.set_tone(tone); }
     const System24GpuStats &stats() const { return stats_; }
     void clear_timing() { stats_ = {}; }
 
