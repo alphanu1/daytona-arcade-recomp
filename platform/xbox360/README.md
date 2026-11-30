@@ -91,8 +91,9 @@ Pacing: the game runs at the arcade's 57.52 Hz by the clock. After a slow
 frame the frontend runs up to three game frames before the next shown one,
 the ones in between not drawn (`M2Board::skip_next_draw`), so the game and its
 music keep their pace and only the picture drops frames (not in the attract
-mode, Revision A's mode byte at 0x5010a0 below 0x10: there a slow frame slows
-the demo's picture a little instead, as nobody is playing, while the sound
+mode, Revision A's mode byte at 0x5010a0 below 0x10, or the high-score name
+entry, 0x1e: there a slow frame slows the picture, and the name entry's
+countdown, a little instead, while the sound
 board still runs each frame of real time with no new commands,
 `GameLoop::silent_sound_packet`, so the music stays at 57.52 Hz); before, a slow frame
 was time lost, and the music slowed with it. Those undrawn frames skip the
