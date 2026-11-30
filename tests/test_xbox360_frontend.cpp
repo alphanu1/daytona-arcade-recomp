@@ -148,25 +148,33 @@ void steering() {
     check(lock(c.sample(full)) == 1.f, "direct: the stick is the wheel");
 }
 
-// Gradual full lock: a full push settles at half lock, then opens to full lock while held; leaving the end of
-// the travel starts it again.
+// Gradual full lock: a full push settles at the first stop (half or three quarters), then after 0.2 s opens to
+// full lock while held; leaving the end of the travel starts it again.
 void full_lock() {
     using namespace x360;
     auto lock = [](const Input &in) { return (int(in.steer) - 128) / 96.f; };
+    for (float first : {0.5f, 0.75f}) {
+        Controls c;
+        c.set_smooth(true);
+        c.set_full_lock_first(first);
+        Pad full; full.lx = 32767;
+        float l = 0, peak = 0;
+        for (int i = 0; i < Controls::kFullLockDelay; ++i) peak = std::max(peak, l = lock(c.sample(full)));
+        check(peak <= first + 0.02f && l > first * 0.6f, "full lock: a fresh full push heads for the first stop");
+        for (int i = 0; i < 120; ++i) l = lock(c.sample(full));
+        check(l > 0.97f, "full lock: held, it opens to full lock");
+        Pad mid; mid.lx = 20000;
+        for (int i = 0; i < 60; ++i) c.sample(mid);
+        peak = 0;
+        for (int i = 0; i < Controls::kFullLockDelay; ++i) peak = std::max(peak, lock(c.sample(full)));
+        check(peak <= first + 0.02f, "full lock: the first stop again after leaving the end of the travel");
+    }
     Controls c;
     c.set_smooth(true);
-    c.set_gradual_full_lock(true);
-    Pad full; full.lx = 32767;
+    Pad mid, full;
+    mid.lx = 20000;
+    full.lx = 32767;
     float l = 0;
-    for (int i = 0; i < 20; ++i) l = lock(c.sample(full));
-    check(l > 0.3f && l < 0.55f, "full lock: a fresh full push heads for half lock");
-    for (int i = 0; i < 120; ++i) l = lock(c.sample(full));
-    check(l > 0.97f, "full lock: held, it opens to full lock");
-    Pad mid; mid.lx = 20000;
-    for (int i = 0; i < 60; ++i) c.sample(mid);
-    for (int i = 0; i < 20; ++i) l = lock(c.sample(full));
-    check(l < 0.55f, "full lock: half lock again after leaving the end of the travel");
-    c.set_gradual_full_lock(false);
     for (int i = 0; i < 120; ++i) l = lock(c.sample(mid));
     for (int i = 0; i < 25; ++i) l = lock(c.sample(full));
     check(l > 0.9f, "full lock: at once when off");

@@ -108,13 +108,14 @@ public:
                 const float u = std::clamp((a - 0.85f) / 0.15f, 0.f, 1.f);
                 float curved =
                     std::copysign(range_ * std::pow(a, kExpo) + (1.f - range_) * u * u * (3.f - 2.f * u), target);
-                if (gradual_full_ && a > 0.85f) {
-                    // Gradual full lock: pushed to the end of its travel, the stick first takes the wheel to half
-                    // lock (or to where the curve already was at 85% of the travel, if more), and only held there
-                    // kFullLockDelay frames does it open on to full lock, over kFullLockFrames. A full push for a quick correction then
-                    // doesn't swing the wheel all the way. Leaving the last 15% starts it again.
+                if (full_first_ > 0.f && a > 0.85f) {
+                    // Gradual full lock: pushed to the end of its travel, the stick first takes the wheel to
+                    // full_first_ of the lock (half or three quarters; or to where the curve already was at 85% of
+                    // the travel, if more), and only held there kFullLockDelay frames does it open on to full lock,
+                    // over kFullLockFrames. A full push for a quick correction then doesn't swing the wheel all the
+                    // way. Leaving the last 15% starts it again.
                     if (a > 0.95f) full_hold_ = std::min(full_hold_ + 1, kFullLockDelay + kFullLockFrames);
-                    const float base = std::max(0.5f, range_ * std::pow(0.85f, kExpo));
+                    const float base = std::max(full_first_, range_ * std::pow(0.85f, kExpo));
                     const float r = float(std::max(full_hold_ - kFullLockDelay, 0)) / float(kFullLockFrames);
                     const float cap = base + (1.f - base) * r * r * (3.f - 2.f * r);
                     curved = std::copysign(std::min(std::fabs(curved), cap), target);
@@ -161,9 +162,11 @@ public:
     // The car's speed for the next samples, 0 at rest, 1 at about 215 km/h (0 when unknown).
     void set_speed(float value) { speed_ = value; }
     // Smooth: a full push reaches half lock first and full lock only held (see sample).
-    void set_gradual_full_lock(bool value) { gradual_full_ = value; }
-    bool gradual_full_lock() const { return gradual_full_; }
-    static constexpr int kFullLockDelay = 24, kFullLockFrames = 30; // half lock for 0.4 s, then full in 0.5 s more
+    // Smooth: a full push first reaches this share of the lock (0.5, 0.75), and full lock only held (see
+    // sample); 0: full lock at once.
+    void set_full_lock_first(float share) { full_first_ = std::clamp(share, 0.f, 1.f); }
+    float full_lock_first() const { return full_first_; }
+    static constexpr int kFullLockDelay = 12, kFullLockFrames = 30; // the first stop 0.2 s, then full in 0.5 s more
 
     // Revision A's name entry: 29 symbols (A to Z, then three more), each picked by a range of the steering
     // ADC, measured with the game (tools: the symbol at 0x501394 for every ADC value 0x18 to 0xe8). The middle
@@ -197,7 +200,8 @@ private:
     uint32_t held_ = 0;
     int gear_ = 1;
     float deadzone_ = 0.15f, range_ = 0.6f, speed_ = 0.f, steer_ = 0.f;
-    bool invert_ = false, back_used_ = false, smooth_ = false, gradual_full_ = false, name_entry_ = false;
+    bool invert_ = false, back_used_ = false, smooth_ = false, name_entry_ = false;
+    float full_first_ = 0.f;
     int full_hold_ = 0, name_index_ = 15, name_dir_ = 0, name_hold_ = 0;
     uint8_t last_steer_ = 0x80;
 };
