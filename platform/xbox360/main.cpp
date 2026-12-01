@@ -43,12 +43,15 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -64,7 +67,7 @@
 namespace {
 
 constexpr const char *kSet = M2_ROMSET;
-constexpr uint32_t kMainThread = 0, kSoundThread = 2, kAudioThread = 4;
+constexpr uint32_t kMainThread = 0, kSoundThread = 2, kAudioThread = 4, kDiskThread = 5;
 // Where the 3D layer's bands after the first go, in order (the menu's 3D THREADS, up to 6).
 constexpr uint32_t kRasterThreads[] = {1, 3, 5, 4, 2};
 constexpr int kMaxRasterThreads = 1 + int(sizeof kRasterThreads / sizeof kRasterThreads[0]);
@@ -218,6 +221,66 @@ private:
 
 // The sound board a frame behind the main board, on its own core. One packet in flight: submitting the next
 // waits for the one before (GameLoop::SoundPacket; the Vita's SoundWorker does the same).
+// File writes off the main loop. A small write to the USB stick takes 70-100 ms now and then and up to half a
+// second at times (the console's log: a stall like that every ten seconds, the backup RAM's save, as its
+// power-on clock changes it all the time), long enough to drop frames and cut the music. Jobs run in order on
+// their own hardware thread; finish() waits for them (before a save on the main thread, or leaving).
+class DiskWorker {
+public:
+    DiskWorker() : thread_([this] { run(); }) {}
+    ~DiskWorker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+    void post(std::function<void()> job) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            jobs_.push_back(std::move(job));
+        }
+        wake_.notify_all();
+    }
+    void finish() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        idle_.wait(lock, [this] { return jobs_.empty() && !busy_; });
+    }
+    // A line for the log (xsdk_log_write), written by the worker.
+    void log(const char *format, ...) {
+        char line[1024];
+        va_list args;
+        va_start(args, format);
+        std::vsnprintf(line, sizeof line, format, args);
+        va_end(args);
+        post([text = std::string(line)] { xsdk_log_write("%s", text.c_str()); });
+    }
+
+private:
+    void run() {
+        xsdk_thread_move(kDiskThread);
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            if (jobs_.empty()) return; // stopping, all written
+            std::function<void()> job = std::move(jobs_.front());
+            jobs_.pop_front();
+            busy_ = true;
+            lock.unlock();
+            job();
+            lock.lock();
+            busy_ = false;
+            idle_.notify_all();
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable wake_, idle_;
+    std::deque<std::function<void()>> jobs_;
+    bool busy_ = false, stopping_ = false;
+    std::thread thread_;
+};
+
 class SoundWorker {
 public:
     explicit SoundWorker(x360::AudioMixer &mixer) : mixer_(mixer), thread_([this] { run(); }) {}
@@ -353,8 +416,26 @@ private:
         if (!save_bytes(save_dir() + "/xbox360.bin", reinterpret_cast<const uint8_t *>(&settings_), sizeof settings_))
             status_ = "Could not save the settings in game:/save.";
     }
+    // The periodic save, written by the disk worker: the data copied now, the files written there.
+    void save_game_later() {
+        if (!game_) return;
+        if (save_failed_.exchange(false)) {
+            status_ = "Saving failed: check the free space on the drive.";
+            saved_eeprom_.clear(), saved_backup_.clear(); // try again next time
+        }
+        auto later = [&](const char *name, const auto &data, std::vector<uint8_t> &previous) {
+            if (data.size() == previous.size() && std::equal(data.begin(), data.end(), previous.begin())) return;
+            previous.assign(data.begin(), data.end());
+            disk_.post([this, path = save_dir() + "/" + name, bytes = previous] {
+                if (!save_bytes(path, bytes.data(), bytes.size())) save_failed_ = true;
+            });
+        };
+        later("ioboard_eeprom.bin", game_->board().io().eeprom, saved_eeprom_);
+        later("backup_ram.bin", game_->board().backup_ram(), saved_backup_);
+    }
     bool save_game() {
         if (!game_) return true;
+        disk_.finish(); // the worker's writes first: one writer at a time
         auto changed = [&](const char *name, const auto &data, std::vector<uint8_t> &previous) {
             if (data.size() == previous.size() && std::equal(data.begin(), data.end(), previous.begin())) return true;
             if (!save_bytes(save_dir() + "/" + name, data.data(), data.size())) return false;
@@ -390,6 +471,8 @@ private:
     x360::System24Xenos layers_; // its System 24 tile layers
     x360::Tone tone_;            // the CONTRAST setting's table
     std::vector<uint8_t> saved_eeprom_, saved_backup_;
+    std::atomic<bool> save_failed_{false}; // a periodic save the worker could not write (before disk_: its jobs set it)
+    DiskWorker disk_;                      // the periodic saves and the log's perf lines
     std::string rom_, status_;
     // Up to kCatchUp game frames per shown frame: after a slow one, the game (and its music) catches up to real
     // time, the frames in between not drawn (M2Board::skip_next_draw), rather than running slow.
@@ -588,7 +671,7 @@ void App::game_frames(const x360::Pad &pad, bool connected) {
         ++perf_sum_.frames;
         ++frames_;
     }
-    if (now - save_us_ > 5000000) { save_game(); save_us_ = now; }
+    if (now - save_us_ > 5000000) { save_game_later(); save_us_ = now; }
 }
 
 std::string App::run() {
@@ -676,7 +759,7 @@ std::string App::run() {
                 const Perf &q = perf_sum_;
                 const double n = q.frames ? double(q.frames) : 1.0, m = q.presents ? double(q.presents) : 1.0;
                 const bool gpu = game_->board().video().external_3d();
-                xsdk_log_write("perf: %s; ms per game frame: total %.1f = i960+TGP %.1f + geometry %.1f + video %.1f "
+                disk_.log("perf: %s; ms per game frame: total %.1f = i960+TGP %.1f + geometry %.1f + video %.1f "
                                "(tiles %.1f, 3D %.1f on %d threads, composite %.1f) + sound wait %.1f; per shown "
                                "frame: upload %.1f, display wait %.1f; draw every %d; renderer %s; %llu frames caught "
                                "up undrawn, %llu sound-only",
@@ -685,14 +768,14 @@ std::string App::run() {
                                q.composite / n / 1e3, q.sound_wait / n / 1e3, q.upload / m / 1e3,
                                q.display_wait / m / 1e3, settings_.frame_skip + 1, gpu ? "GPU" : "CPU",
                                (unsigned long long)q.caught_up, (unsigned long long)q.sound_only);
-                xsdk_log_write("longest: %.1f ms between shown frames, game frame %.1f ms, upload %.1f ms, display "
+                disk_.log("longest: %.1f ms between shown frames, game frame %.1f ms, upload %.1f ms, display "
                                "wait %.1f ms", q.max_gap / 1e3, q.max_frame / 1e3, q.max_upload / 1e3,
                                q.max_display_wait / 1e3);
                 if (gpu) {
                     // The GPU renderer's CPU side, per shown frame (inside upload above), and what its frame held.
                     const auto &g = gpu_.stats();
                     const auto &f = gpu_.frame().stats();
-                    xsdk_log_write("gpu: per shown frame: build %.2f ms, writes %.2f ms; last frame %u polygons "
+                    disk_.log("gpu: per shown frame: build %.2f ms, writes %.2f ms; last frame %u polygons "
                                    "(%u drawn), %u batches, %u palette rows, %zu sources; %u textures made, %u pool "
                                    "restarts, %u triangles dropped",
                                    double(g.build_us) / m / 1e3, double(g.upload_us) / m / 1e3, f.polys_in, f.polys_out,
@@ -701,7 +784,7 @@ std::string App::run() {
                     gpu_.clear_timing();
                     const auto &l = layers_.stats();
                     if (layers_.is_open())
-                        xsdk_log_write("2d: per shown frame: prepare %.2f ms, %.1f rects, %.1f tiles and %.1f bands "
+                        disk_.log("2d: per shown frame: prepare %.2f ms, %.1f rects, %.1f tiles and %.1f bands "
                                        "rewritten", double(l.prepare_us) / m / 1e3, l.rects / m, l.tiles / m,
                                        l.bands / m);
                     layers_.clear_timing();

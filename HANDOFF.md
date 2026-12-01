@@ -1,5 +1,17 @@
 # Handoff
 
+## Xbox 360: saves and the perf log written off the main loop (2026-11-30)
+
+Console log (40 minutes): about every ten seconds one gap of 70-100 ms between shown frames, with a sound
+gap each time (141 in the session), while the longest game frame, upload and display wait stayed normal
+(11-14 ms): the time went outside all of them. The main loop's only other work is the periodic save, every
+five seconds when the EEPROM or backup RAM changed, and the backup RAM changes all the time (8 bytes at 0x104,
+checked off the console over 9,000 frames of attract, select and race): a write, a rename and a rename on the
+USB stick. Also eight stalls of about 0.5 s and one of 1 s, cause not in the log. Now a disk worker on
+hardware thread 5 writes the periodic saves (the data copied on the main thread) and the log's four perf
+lines; saves on the main thread (the menu, leaving) wait for it first. If the 0.5 s stalls were file writes
+they go too; if not, the next log's `longest:` line will show them.
+
 ## Xbox 360: the attract mode's music on its own clock (2026-11-30)
 
 Console report: in the demo, courses 2 and 3 (Advanced, Expert) still had the music lag; course 1 didn't.
