@@ -82,6 +82,10 @@ public:
     // dispatching this packet. last_profile() remains main-board work only;
     // collect detached sound timings separately, never into a later frame.
     SoundPacket run_frame_sound_packet(const Inputs &inputs);
+    // A sound frame with no game frame: the sound board runs on 1/57.52 s with no new commands from the game
+    // (its music plays on from its own timers). For a frontend that lets the game fall behind real time (the
+    // Xbox 360's attract mode) but keeps the music to time: the game's later commands simply arrive later.
+    SoundPacket silent_sound_packet() { return SoundPacket(sound_.get(), {}, sound_profile_clock_); }
 
     // Opt-in profiling in caller-defined host ticks; no SDL dependency here.
     void set_profile_clock(FrameProfiler::Clock clock) { profiler_.set_clock(clock); sound_profile_clock_ = clock; }

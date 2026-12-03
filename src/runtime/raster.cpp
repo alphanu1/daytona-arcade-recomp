@@ -9,6 +9,7 @@
 // MAME's reference build gives, so every host agrees.
 
 #include "runtime/raster.h"
+#include "runtime/byte_order.h"
 #ifdef M2_VITA_RENDER_OPT
 #include "runtime/raster_texel.h"
 #endif
@@ -75,7 +76,7 @@ inline u16 get_texel(u32 base_x, u32 base_y, int x, int y, const u32 *sheet) {
         y2 ^= 1024;
     }
     u32 offset = u32(((y2 / 2) * 512) + (x2 / 2));
-    u32 texel = sheet[(offset >> 1) & 0x7ffff];
+    u32 texel = ::rt::le_word(sheet, (offset >> 1) & 0x7ffff); // texture RAM: little-endian words
     if (offset & 1) texel >>= 16;
     if ((y & 1) == 0) texel >>= 8;
     if ((x & 1) == 0) texel >>= 4;
@@ -159,6 +160,60 @@ void Raster::render(const std::vector<GeoPoly> &polys, int windows, const VideoM
 #endif
     std::fill(dest_.begin(), dest_.end(), 0u);
     std::fill(fill_.begin(), fill_.end(), u8(0));
+    draw_frame(polys, windows, crtc_x, crtc_y, render_x, render_y, clip_minx, clip_maxx, clip_miny, clip_maxy);
+}
+
+void Raster::render_band(const std::vector<GeoPoly> &polys, int windows, const VideoMem &mem, int crtc_x, int crtc_y,
+                         int render_x, int render_y, int clip_minx, int clip_maxx, int clip_miny, int clip_maxy,
+                         int band, int bands) {
+    mem_ = &mem;
+#ifdef M2_DC_MEMORY
+    if (dest_.empty()) {
+        dest_.assign(size_t(stride_) * 512, 0u);
+        fill_.assign(size_t(stride_) * 512, u8(0));
+    }
+#endif
+#ifdef M2_VITA_RENDER_OPT
+    for (auto &entry : shades_) entry.key = 0xffffffffu;
+#endif
+    band_count_ = std::max(bands, 1);
+    band_index_ = std::clamp(band, 0, band_count_ - 1);
+    if (band_index_ == 0) {
+        std::fill(dest_.begin(), dest_.end(), 0u);
+        std::fill(fill_.begin(), fill_.end(), u8(0));
+    } else {
+        for (int y = 0; y < 512; ++y)
+            if (owns_row(y)) {
+                std::fill_n(dest_.begin() + std::ptrdiff_t(size_t(y) * size_t(stride_)), stride_, 0u);
+                std::fill_n(fill_.begin() + std::ptrdiff_t(size_t(y) * size_t(stride_)), stride_, u8(0));
+            }
+    }
+    draw_frame(polys, windows, crtc_x, crtc_y, render_x, render_y, clip_minx, clip_maxx, clip_miny, clip_maxy);
+    last_band_index_ = band_index_;
+    last_band_count_ = band_count_;
+    band_index_ = 0;
+    band_count_ = 1;
+}
+
+void Raster::copy_band_from(const Raster &other) {
+    if (other.stride_ != stride_) return;
+    for (int y = 0; y < 512; ++y)
+        if ((y / kBandRows) % other.last_band_count_ == other.last_band_index_) {
+            const auto first = std::ptrdiff_t(size_t(y) * size_t(stride_));
+            std::copy_n(other.dest_.begin() + first, stride_, dest_.begin() + first);
+        }
+}
+
+void Raster::copy_settings_from(const Raster &other) {
+    set_wide_margin(other.margin_);
+    hud_dx_ = other.hud_dx_;
+    std::copy(std::begin(other.hud_box_), std::end(other.hud_box_), std::begin(hud_box_));
+    hud_z_ = other.hud_z_;
+}
+
+void Raster::draw_frame(const std::vector<GeoPoly> &polys, int windows, int crtc_x, int crtc_y, int render_x,
+                        int render_y, int clip_minx, int clip_maxx, int clip_miny, int clip_maxy) {
+    if (clip_miny > clip_maxy) return;
     // MAME: for window = cur_window..0, for z = min_z..max_z, each bucket
     // newest first.
 #ifdef M2_VITA_RENDER_OPT
@@ -416,6 +471,7 @@ void Raster::render_triangle(const int *clip, int renderer, const Extra &o, cons
     }
 
     for (int32_t curscan = v1yclip; curscan < v3yclip; curscan++) {
+        if (!owns_row(curscan)) continue; // another thread's band (render_band)
         const float fully = float(curscan) + 0.5f;
         const float startx = v1->x + (fully - v1->y) * dxdy_v1v3;
         const float stopx = fully < v2->y ? v1->x + (fully - v1->y) * dxdy_v1v2 : v2->x + (fully - v2->y) * dxdy_v2v3;
@@ -489,6 +545,7 @@ void Raster::render_polygon(const int *clip, int renderer, const Extra &o, const
         const float fully = float(curscan) + 0.5f;
         while (fully > ledge->v2->y && fully < v[maxv].y) ++ledge;
         while (fully > redge->v2->y && fully < v[maxv].y) ++redge;
+        if (!owns_row(curscan)) continue; // another thread's band (render_band); the edges above still advance
         const float startx = ledge->v1->x + (fully - ledge->v1->y) * ledge->dxdy;
         const float stopx = redge->v1->x + (fully - redge->v1->y) * redge->dxdy;
         int32_t istartx = round_coordinate(startx), istopx = round_coordinate(stopx);

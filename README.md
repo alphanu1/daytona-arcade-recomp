@@ -18,6 +18,7 @@ MAME-format `.zip` or `.7z`): `daytona93` (Daytona USA Deluxe '93) or
 | Android | Works (arm64), with on-screen touch controls or a Bluetooth or USB controller; tested on a device | [platform/mobile](platform/mobile/README.md) |
 | iOS | Works on iPhone, installed through Xcode or AltStore, with touch controls or a controller; tested on a device | [platform/mobile](platform/mobile/README.md) |
 | PS Vita | Works: a native Vita app (SDL2); with vitaGL about 57.3 frames/s (the arcade runs 57.52) at CPU 444 / GPU 166 MHz, no overclocking plugin; tested on a Vita | [platform/vita](platform/vita/README.md), release build: [HOW_TO_COMPILE_RELEASE.md](HOW_TO_COMPILE_RELEASE.md) |
+| Xbox 360 | Builds (xsdk `.xex`, CPU renderer); the runtime is checked big-endian in CI; not yet run on a console | [platform/xbox360](platform/xbox360/README.md) |
 | Dreamcast | Runs in the Flycast emulator with sound and the controller, about 32 frames/s (the arcade runs 57.52); not yet on a console; in progress | [platform/dreamcast](platform/dreamcast/README.md) |
 | Dreamcast, native | A separate port: the gameplay written again in C and bit-exact to the arcade, PVR-native rendering, 60 frames/s on a console, all three circuits; from `daytona93` | [platform/dreamcast-native](platform/dreamcast-native/README.md) |
 

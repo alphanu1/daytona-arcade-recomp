@@ -169,12 +169,13 @@ public:
     std::vector<GeoPoly> polys;       // kept polygons, in the order added
     std::vector<uint32_t> pushed;     // every word handed to the rasterizer
     bool record_pushes = false;
-#ifdef M2_DC_SPEED
-    // Draw mode, a frame whose polygons will not be shown: object data is
-    // not parsed (the rasterizer gets its opening and closing words only).
-    // Every other command still runs, so the geometrizer's state is the same.
+    // A frame whose polygons will not be shown (the Dreamcast's draw mode, a
+    // frontend's undrawn catch-up frames: M2Board::skip_next_draw): object
+    // data is not parsed (the rasterizer gets its opening and closing words
+    // only). Every other command still runs, so the geometrizer's state is
+    // the same.
     bool skip_objects = false;
-#endif
+#define M2_GEO_SKIP_OBJECTS 1 // (the Vita wraps this class in its own rt::Geo, which has no such switch)
 
     struct plane {
         GeoVertex normal;

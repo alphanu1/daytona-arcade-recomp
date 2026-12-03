@@ -1,5 +1,278 @@
 # Handoff
 
+## Xbox 360: saves and the perf log written off the main loop (2026-11-30)
+
+Console log (40 minutes): about every ten seconds one gap of 70-100 ms between shown frames, with a sound
+gap each time (141 in the session), while the longest game frame, upload and display wait stayed normal
+(11-14 ms): the time went outside all of them. The main loop's only other work is the periodic save, every
+five seconds when the EEPROM or backup RAM changed, and the backup RAM changes all the time (8 bytes at 0x104,
+checked off the console over 9,000 frames of attract, select and race): a write, a rename and a rename on the
+USB stick. Also eight stalls of about 0.5 s and one of 1 s, cause not in the log. Now a disk worker on
+hardware thread 5 writes the periodic saves (the data copied on the main thread) and the log's four perf
+lines; saves on the main thread (the menu, leaving) wait for it first. If the 0.5 s stalls were file writes
+they go too; if not, the next log's `longest:` line will show them.
+
+## Xbox 360: the attract mode's music on its own clock (2026-11-30)
+
+Console report: in the demo, courses 2 and 3 (Advanced, Expert) still had the music lag; course 1 didn't.
+The mode byte is 0x03 in all three demo races (checked off the console over 20,000 frames), so the attract
+path applied to all of them. But its silent sound packets were counted by the game's FrameClock, which drops
+anything past 3 frames (52 ms) a shown frame: a longer stall (likely bursts of new textures on the heavier
+courses) cost the music that time. Now the attract mode and the name entry count the sound board's frames on
+their own accumulator (up to 0.25 s, the mixer's own backlog limit), so every frame of real time gets a
+sound frame. The perf line now shows sound frames/s and the mixer's playback speed (`audio speed`, its
+resampling ratio: below 100% the music plays slower to hold the cushion), so a log can confirm 57.5 and 100%.
+
+## Xbox 360: the GPU renderer's frame build, faster; the longest frames logged (2026-11-30)
+
+Console log (race, GPU renderer): shown frames fell to 40-50/s a third of the time while the game kept 57.5.
+In those 2 s windows a shown frame took about 22 ms: game frame 10.8 (i960+TGP 6.8, geometry 3.8), the GPU
+renderer's build 5.1 (1,600 polygons), 2D 1.1, display wait 1.4; past 16.7 ms a frame misses vsync and the
+catch-up adds undrawn game frames. Profiled off the console (callgrind, `Model2Frame::build` on race frames):
+palette rows 49% (500-700 rows a frame made again, 128 colour lookups each), new textures 22% (bursts),
+allocation 15% (per-frame vectors and hash maps), lroundf 3%. Now: a colour cache a frame (palette entry x
+luma, made on first use), open-addressing tables for palette rows and batches, the batches' storage kept
+between frames (stamped by frame number, so nothing is cleared or allocated), and rounding without lroundf.
+The draw lists are byte for byte the same (vertices, batches, palettes hashed over 1,600 race and attract
+frames). Off the console the build takes 36% less on race frames (0.215 to 0.137 us a polygon) and 66% less
+in the attract; without new textures it does about half the work. The log has a new line, `longest:`, the
+longest gap between shown frames, game frame, upload and display wait of each 2 s, to find the single
+0.2 s stalls the log showed three times (game frames/s down to 44, a sound gap) with nothing else to explain them.
+
+## Xbox 360: name entry's music on real time like the attract mode (2026-11-29)
+
+Console report: the music on the high-score name entry lagged. It had the race's pacing: up to three game
+frames per shown frame after a slow one, each a full game frame, so a slow stretch cost more and the music
+fell behind once past three. The name entry (mode byte 0x1e) now takes the attract mode's: one game frame per
+shown frame, and a silent sound packet (`GameLoop::silent_sound_packet`, cheap) for each other frame of real
+time, so the sound board keeps 57.52 Hz. A slow frame slows the entry's countdown a little instead.
+
+## Xbox 360: name entry's arrow and END after the third letter (2026-11-29)
+
+Console report: after three letters the highlight sat on the back arrow and couldn't go to END. Found in the
+emulator: after the third letter the game jumps the selection to END and from then on offers only the arrow
+(wheel below about 0x72) and END, so the letter table's places no longer apply and the old loop, chasing the
+table, stuck on the arrow. Now a push moves the wheel that way (1 ADC step a frame, faster after 4 frames)
+until the game shows a different symbol, 2 steps into it, and stops; with nothing that way within 1.5 s or
+at the end of the travel the wheel goes back. Checked on the game (scratch tool, three letters entered with
+the accelerator): left gives the arrow, right END, repeated pushes stay, the accelerator on END ends the
+entry, on the arrow takes the letter back, and pushes then step the letters one at a time again. The unit
+test simulates this state and the moved calibrations.
+
+## Xbox 360: attract music on real time (2026-11-29)
+
+With no catch-up in the attract mode the music slowed with the frame rate. `GameLoop::silent_sound_packet()`:
+a sound frame with no game frame (no UART bytes, 1/57.52 s of sound board time). In the attract mode the
+frontend runs one game frame per shown frame and a silent sound frame for each other frame of real time the
+clock counted (up to 2), so the sound board, whose music runs on its own timers, keeps 57.52 Hz; the game's
+later commands arrive later. Checked off the console: 3000 attract frames with a silent packet every 3rd
+frame run without error, each packet giving the same samples as a normal one. The perf line counts them.
+
+## Xbox 360: name entry reaches END whatever the steering calibration (2026-11-29)
+
+Console report: END (the last of the 29 symbols: A-Z, '.', back arrow, END) couldn't be reached. In the
+emulator, with the factory EEPROM, the table's 0xd2 is END and the accelerator then ends the entry (start
+ends it at once). The table is the factory calibration's; test mode's steering calibration moves the ranges,
+and END is at the right-hand end. Now closed loop: `Controls::set_name_entry(active, symbol)` gets the
+symbol the game shows (0x501394), and after 40 frames (it shows 0 for ~30 before reading the wheel) moves
+the wheel 1 (3 if more than one symbol off) ADC step a frame until the game shows the wanted symbol, kept as
+an offset. Tested with the ranges moved +30 and -25: A, END and every step between reached.
+
+## Xbox 360: FULL LOCK 3/4 FIRST, shorter first stop (2026-11-29)
+
+FULL LOCK now cycles HALF FIRST, 3/4 FIRST, AT ONCE (`Controls::set_full_lock_first`, 0.5 / 0.75 / 0); the
+first stop is held 12 frames (0.2 s, was 24) before opening to full lock over 30.
+
+## Xbox 360: attract mode without catch-up; cloud artifacts investigated (2026-11-29)
+
+Console report: after ~3 demo loops the clouds sometimes show artifacts, and
+the demo stutters slightly. The demo no longer catches up (mode byte 0x5010a0
+below 0x10: 0x02-0x0b in the attract loop, 0x12 and up in play): one game
+frame per shown frame there. Cloud artifacts: not reproduced off the console.
+`x360gpucheck --composite` now models the two GPU copies of the System 24
+textures (each given only the bands it missed) and composes from them: 0
+pixels differ from the CPU's layers over 30,000 attract frames (every 3rd,
+also with 2 of 3 frames undrawn as the console catches up); the composite
+pictures with and without undrawn frames are byte-identical (100 frames);
+big-endian under qemu, 40 composites over 12,000 frames are byte-identical
+to the PC's. Fixed blind: Model2Xenos read the frame's sources (sampler
+modes) after dropping them when the texture pool filled (undefined); the
+System 24 texture coordinates are a 64th of a texel on, so a display pixel
+centred exactly on the edge of two native pixels takes floor()'s, not the
+interpolator's rounding. Still open: a photo of the artifacts.
+
+## Xbox 360: contrast, name entry, gradual full lock (2026-11-29)
+
+CONTRAST (default 115%): `gpu/tone.h`, a table applied to Model2Frame's
+colours, System24Texels' pens and video_xenos.c's CPU screen copy (alpha kept,
+so the front layer's see-through stays). FULL LOCK: HALF FIRST: in smooth
+steering, the last 15% of the stick's travel is capped at half lock (or the
+curve's value at 85%, if more) until held at the end 24 frames, then opens
+to full over 30. Name entry, found on Revision A by finishing a race from a
+probe (`x360gpucheck`-style tool, not committed): poking the lap counters
+0x5010e0 (dword), 0x5051ee, 0x5051ef, 0x5014b9, 0x5014ba to 7 from frame 4600
+to 4800 of race_basic.txt makes the car finish at the line at ~4840, ranked
+1st, and the name entry screen follows (~5900 to 7400). The game's mode byte
+0x5010a0 is 0x1e there (unique among the race's, results', select screens'
+and attract's values); the symbol shown is 0x501394, 0-28, picked by the
+steering ADC at once (one frame) through fixed ranges (0x18-0x34 A, then
+about 5 per symbol, 0x77-0x85 P at the centre, 0xbf-0xe6 the last); the
+frontend steps a symbol per push and sets the middle of its range
+(`kNameEntrySteer`). Checked on the game: from P, 3 pushes right reach 18,
+25 left stop at 0, 8 right reach 8.
+
+## Xbox 360: the System 24 tile layers on the GPU (2026-11-29)
+
+The console log after the cloud fix: 12 ms of CPU tile-layer bitmaps per
+drawn frame, plus 3.4 ms uploading them, in a race. The layers are now drawn
+by Xenos as the Vita's vitaGL renderer draws them: `gpu/system24_frame.*`
+(ROM-free: `GpuGlRenderer::s24_prepare`'s rectangles, `vita::
+upload_system24_layer_indices`'s pen-number texels, a CPU copy of the 8
+textures and the palette with dirty 8-line bands per GPU copy, and
+`compose_system24`, the GPU's picture on the CPU) and `gpu/system24_xenos.*`
+(two copies of the textures, vertices per frame, pen 0's backdrop, back runs
+before the polygons, front runs after; `shaders/system24.frag`). Video runs
+external 3D without `set_cpu_layers` again (its tile-layer bitmaps skipped).
+`x360gpucheck --composite`: the GPU's layers equal Video's CPU layers in
+every pixel, 217 frames over attract_long, race_basic, time_attack and
+course_expert; with `X360_GPU_LAYERS=1` (no CPU layers, as the console runs)
+the composite pictures are byte-identical. Untested on the console: the
+shader (xost compiles it in CI) and the frame rate.
+
+## Xbox 360: undrawn frames skip the geometrizer's polygons (2026-11-29)
+
+A console race log (RENDERER: GPU) had the main thread full: per second about
+373 ms i960+TGP, 231 ms geometry, 216 ms CPU tile layers, 76 ms GPU frame
+build, 60 ms layer uploads; 53 of 57.5 game frames, 18 shown. The frames the
+frontend runs without drawing (`M2Board::skip_next_draw`, catching up) now
+also set `Geo::skip_objects`, the Dreamcast's draw-mode switch, now in every
+build: object data isn't parsed, every other geometrizer command runs. In
+30 Hz mode a frame's polygons are also the next frame's, so the frontend says
+whether that one is skipped too. Same final screen hash at frames 2999 and
+6002 of race_basic.txt with 1 or 2 of every 2 or 3 frames undrawn. Next: the
+tile layers on the GPU (the Vita's path), the biggest remaining cost.
+
+## Xbox 360: sky and HUD in GPU mode; music pace under frame drops (2026-11-29)
+
+First console run of RENDERER: GPU: 45-55 fps, no clouds, and the attract
+music slowing with the frame rate. The clouds (and sky, and HUD): in external
+3D without the desktop flag, `Video::screen_update` returned before composing
+any System 24 layer while `system24_gpu_compatible()` (the Vita's GPU draws
+them from tile textures), so the Xbox 360's back and front layers were never
+filled. `Video::set_cpu_layers(true)` (the Xbox 360 frontend) composes them;
+`x360gpucheck --composite` (the console's picture: back layer, the polygons
+through the GPU model, front layer) now matches m2run's screen. The music:
+`FrameClock` allowed one game frame per shown frame, so time lost to a slow
+frame was dropped and the game, with its sound board, ran slow. It now runs
+up to 3, all but the last with `M2Board::skip_next_draw` (no screen update;
+the game logic and sound as before: same screen hash at frame 5000 with 2 of
+3 frames undrawn). The perf log counts the frames caught up.
+
+## Xbox 360 GPU renderer (2026-11-29)
+
+Menu RENDERER: GPU (default CPU, exact) draws the Model 2 polygons on Xenos:
+`platform/xbox360/gpu/model2_frame.*` (ROM-free, host-tested: the draw list,
+index textures with the board's own mip levels, per-frame palette rows,
+per-polygon depth from `PolygonOrder`, clip-space vertices),
+`gpu/model2_xenos.*` (xsdk: texture pool, double-buffered palettes and
+vertices, scissor per batch, depth GREATER_EQUAL) and `shaders/model2*`;
+`video_xenos.c` draws the back and front System 24 layers around it.
+`tests/test_xbox360_model2.cpp` compares the frame through a software model of
+the GPU (`gpu/model2_reference.cpp`) with `rt::Raster` on random frames (also
+big-endian under qemu); `tools/x360gpucheck` does the same on the game
+(race_basic.txt, every 400 frames: 0.41% of pixels differ on average, 1.27%
+at worst; edges and level boundaries). Two findings on the way: Raster's
+`fast_log2` is in 256ths of an octave, so the level is 2 log2(z) - texlod/128,
+not log2(z); and `platform/vita/texel_index.h` read texture RAM as host words,
+wrong on big-endian (now `rt::le_word`). Not drawn: microtextures. Untested on
+the console: the shaders (xost compiles them in CI) and the speed.
+
+## Xbox 360 speed: the 3D layer on several threads (2026-11-29)
+
+First console run (Revision A, BadUpdate, Aurora): 9-10 fps of 57.5. On the
+PC, through `race_basic.txt` from frame 4000 (`m2run --profile 4000`, the
+console's code and defines), a frame is 9.6 ms: 7.2 ms the CPU 3D raster,
+0.7 ms tiles, 0.4 compositing, 0.6 i960+TGP, 0.3 geometry, 0.5 sound. So the
+rasterizer is the frame. `rt::RasterPool` (`src/runtime/raster_pool.*`,
+`Video::set_raster_threads`, compiled where `M2_RASTER_THREADS` is defined:
+the main CMake runtime and the Xbox 360; the Vita's and Dreamcast's own
+builds leave it out) draws it on N threads: each `Raster` draws every polygon
+but only the rows of its interleaved 8-row strips (`Raster::render_band`; the
+scanline loops skip other rows after stepping their edges), then the strips
+are copied into the main raster. Each row is computed as before, so pixels
+are identical: `test_raster_pool` (random frames, 2/3/5/6 bands, also
+big-endian under qemu; a one-row copy bug fails it) and `m2run
+--raster-threads 6` against 1 (60 of 60 race frames). On the sandbox's 2
+cores, 2 threads take the raster from 7.6 to 4.6 ms: every thread repeats the
+per-polygon setup, so scaling is short of linear. The Xbox 360 frontend
+defaults to 5 bands (hardware threads 0, 1, 3, 5, 4; the sound board keeps 2)
+and logs a per-stage breakdown every two seconds; the menu sets 3D THREADS
+and DRAW every frame / 2nd / 3rd (`GameLoop::set_frame_skip`). Console
+numbers after this: not yet measured.
+
+Also fixed: `scripts/test_vita_renderer.py` (not in any workflow) had failed
+since `byte_order.h`: it copies raster.cpp into `namespace reference`, so the
+unqualified `le_word` call did not resolve; it is `::rt::le_word` now.
+`test_endian_parity`'s polygons were a few pixels wide (an extra /100); they
+now cover the screen, so its hash changed (CI compares PC and PowerPC runs,
+not a stored hash).
+
+## Xbox 360 build and a byte-order-neutral runtime (2026-11-28)
+
+New target `platform/xbox360`: an xsdk `.xex` (xenosworks/xsdk, MIT, pinned in
+`scripts/setup_xsdk.py`) with the Vita CPU frontend's design: shared runtime,
+host-generated game code (`scripts/build_xbox360.py` reuses
+`build_vita.vita_code` for `--fast-inaccuracy`/`--fast-gen`), exact CPU
+renderer, the screen drawn as one textured quad on 720p, controller 1 through
+`XamInputGetState`, sound through xsdk's audio driver with the Vita's rate
+control. Sound board on its own core a frame behind (`SoundPacket`). One `.xex`
+per ROM set; the user's own `<set>.zip` goes beside it. Workflows:
+`xbox360.yml` (ROM-free: big-endian tests, xsdk compile check) and
+`xbox360-release.yml` (builds with the user's ROM from a private repo and
+publishes only to a private release repo; refuses a public one, rule 6).
+
+The PowerPC is big-endian, and the runtime assumed a little-endian host: every
+`memcpy` of a guest word, the texture sheets read as `uint32_t`, the TGP
+tables and geometrizer ROM words filled by `memcpy`, register frames copied
+to work RAM, `gen::wram_*`. `src/runtime/byte_order.h` now does those loads
+and stores (a plain `memcpy` on little-endian hosts: the code there is
+unchanged); ROM word arrays are converted once at load. SoftFloat is built
+without `LITTLEENDIAN` on big-endian hosts (CMake checks the byte order;
+`cmake/softfloat-portable/platform.h` follows `__BYTE_ORDER__`).
+`tests/test_endian_parity.cpp` (+ `_fast`, the console's defines) is the
+evidence: same hash on x86 and on big-endian PowerPC under qemu
+(`platform/xbox360/cmake/ppc-linux-qemu.cmake`); against the old runtime the
+big-endian run failed 352,595 of its checks. All 19 ROM-free ctest tests pass
+big-endian except the two Lua ones, which are Python scripts and are not run
+under qemu. `M2_DESKTOP_APP=OFF` builds the tree without SDL for that.
+
+Later the same day: the real game big-endian. `m2run` built for PowerPC Linux
+with the console's code (`build_vita.vita_code`, `--fast-inaccuracy`, the
+`M2_FAST_*`/`M2_VITA_RENDER_OPT` defines) and run under qemu against x86, from
+the same EEPROM (Revision A set to LINK ID SINGLE in test mode; factory
+settings wait at NETWORK CHECKING): `race_basic.txt`, 6,000 frames, the same
+909,312,002 i960 and 195,261,176 TGP instructions, 60 of 60 dumped frames
+identical (the dumps are host-order words: compare after swapping each
+32-bit word), the WAV identical. Release workflow fix: `recompile.py` on a
+fresh folder configures without a build type (an -O0 build leaves SoftFloat's
+inline helpers undefined: upstream does the same) and builds `make -j` with
+no limit (out of memory); the workflow now configures Release + Ninja first.
+
+Untested: the `.xex` has not been linked here (the sandbox could not build the
+xsdk toolchain; CI does) nor run on a console, so Xenon frame rate, the GPU
+quad and the audio driver are unverified. The frontend was type-checked
+against xsdk's headers with a PowerPC cross compiler; its controller mapping
+and audio mixer have host tests (`test_xbox360_frontend`). Not covered by the
+parity test: the generated game code itself (needs a ROM; it reaches memory
+only through the bus and `gen::wram_*`, which are covered), the replay bus's
+`region()` byte view of the TGP buffer (MAME lockstep tooling, desktop only).
+Next: a console run with the perf line from the log; then move the renderer
+to its own hardware thread if the frame rate needs it.
+
+Do not name a header `endian.h` in `src/runtime/`: targets that add that
+directory to the include path (`test_native_sample_mixer`) then get it in
+place of glibc's `<endian.h>`. Hence `byte_order.h`.
+
 ## Widescreen opponent visibility (2026-10-14)
 
 Both ROM revisions use enhancement hooks before the opponent car-cell bit test

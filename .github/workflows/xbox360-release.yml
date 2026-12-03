@@ -1,0 +1,137 @@
+name: Xbox 360 release
+# A playable .xex for each ROM set you supply, packaged for the console, published as a release of a PRIVATE
+# repository of yours (platform/xbox360/README.md, "Releases"). The .xex is code recompiled from the ROM
+# set, so it is never uploaded to this repository, its releases or its workflow artifacts (rules.md): the
+# job refuses to publish to a public repository.
+#
+# Set up once, in this repository's Settings > Secrets and variables > Actions:
+#   variable DAYTONA_ROMS_REPO      private repository holding daytona93.zip and/or daytona.zip at its root
+#   variable DAYTONA_RELEASE_REPO   private repository the releases go to (e.g. you/daytona-xbox360-builds)
+#   secret   DAYTONA_ROMS_TOKEN     a fine-grained token: Contents read on DAYTONA_ROMS_REPO
+#   secret   DAYTONA_RELEASE_TOKEN  a fine-grained token: Contents read and write on DAYTONA_RELEASE_REPO
+# Then push a tag xbox360-v1.2.3 or run this workflow by hand with a version.
+on:
+  push:
+    tags: ['xbox360-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, three numbers (1.2.3)'
+        required: true
+        default: '1.0.0'
+permissions:
+  contents: read
+concurrency:
+  group: xbox360-release
+  cancel-in-progress: false
+jobs:
+  checks:
+    uses: ./.github/workflows/xbox360.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      XSDK_TOOLCHAIN: /home/runner/xsdk-gcc
+      ROMS_REPO: ${{ vars.DAYTONA_ROMS_REPO }}
+      RELEASE_REPO: ${{ vars.DAYTONA_RELEASE_REPO }}
+    steps:
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then v="$INPUT_VERSION"; else v="${REF_NAME#xbox360-v}"; fi
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::the version must be three numbers, as 1.2.3 (got '$v')"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "xex=$v.0" >> "$GITHUB_OUTPUT"
+      - name: The release repository is private, and not this one
+        env:
+          GH_TOKEN: ${{ secrets.DAYTONA_RELEASE_TOKEN }}
+          ROMS_TOKEN: ${{ secrets.DAYTONA_ROMS_TOKEN }}
+        run: |
+          for name in ROMS_REPO RELEASE_REPO GH_TOKEN ROMS_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::$name is not set: see the top of this workflow"; exit 1; fi
+          done
+          if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ]; then
+            echo "::error::DAYTONA_RELEASE_REPO is this repository; builds from your ROM set go to a private one"; exit 1
+          fi
+          private=$(gh api "repos/$RELEASE_REPO" --jq .private)
+          if [ "$private" != true ]; then
+            echo "::error::$RELEASE_REPO is not private: refusing to publish ROM-derived builds there"; exit 1
+          fi
+          private=$(GH_TOKEN="$ROMS_TOKEN" gh api "repos/$ROMS_REPO" --jq .private)
+          if [ "$private" != true ]; then
+            echo "::error::$ROMS_REPO is not private: keep your ROM sets in a private repository"; exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Your ROM sets
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DAYTONA_ROMS_REPO }}
+          token: ${{ secrets.DAYTONA_ROMS_TOKEN }}
+          path: rom-source
+          persist-credentials: false
+      - name: Put them where the build looks (roms/, git-ignored)
+        run: |
+          mkdir -p roms
+          found=
+          for set in daytona93 daytona; do
+            if [ -f "rom-source/$set.zip" ]; then mv "rom-source/$set.zip" roms/; found="$found $set"; fi
+          done
+          rm -rf rom-source
+          if [ -z "$found" ]; then echo "::error::no daytona93.zip or daytona.zip at the root of $ROMS_REPO"; exit 1; fi
+          echo "ROM sets:$found"
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build cmake python3 curl xz-utils bzip2 texinfo bison flex \
+            libgmp-dev libmpfr-dev libmpc-dev glslang-tools
+      - name: The xsdk toolchain (cached per xsdk pin)
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/xsdk-gcc
+          key: xsdk-gcc-${{ runner.os }}-${{ hashFiles('scripts/setup_xsdk.py') }}
+      - name: Fetch the pinned runtime dependencies
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import setup
+          os.makedirs(setup.EXTERN, exist_ok=True)
+          setup.fetch(*setup.SOFTFLOAT, "softfloat")
+          setup.fetch(*setup.YMFM, "ymfm")
+          PY
+      - name: Recompile each set on the PC (its tools, ROM cache and host code)
+        run: |
+          # Configured first, as setup.py would: recompile.py reconfigures without a build type or generator and
+          # keeps the cached ones. Release: unoptimized, SoftFloat's inline helpers are left undefined at link
+          # time. Ninja: recompile.py builds with --parallel and no count, which is make -j with no limit and
+          # runs out of memory on the generated code; Ninja's default is the core count.
+          recompile() {
+            cmake -S . -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DM2_ROMSET="$1"
+            python3 scripts/recompile.py --set "$1" --build-dir "$2"
+          }
+          if [ -f roms/daytona93.zip ]; then recompile daytona93 build; fi
+          if [ -f roms/daytona.zip ]; then recompile daytona build-daytona; fi
+      - name: xsdk and its toolchain
+        run: python3 scripts/setup_xsdk.py --jobs 4
+      - name: Build and package the .xex of each set
+        run: python3 scripts/build_xbox360.py --fast-inaccuracy --package --version "${{ steps.version.outputs.xex }}" --jobs 4
+      - name: Publish to the private release repository
+        env:
+          GH_TOKEN: ${{ secrets.DAYTONA_RELEASE_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="xbox360-v$VERSION"
+          notes="Xbox 360 build $VERSION from $GITHUB_REPOSITORY@$GITHUB_SHA. Copy a folder to the console and start default.xex; see README.txt inside."
+          gh release create "$tag" build/xbox360/package/*.zip --repo "$RELEASE_REPO" --title "Daytona USA Xbox 360 $VERSION" --notes "$notes"
+      - name: Remove the ROM sets and everything made from them
+        if: always()
+        run: rm -rf roms build build-daytona

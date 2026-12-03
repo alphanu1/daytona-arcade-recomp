@@ -10,6 +10,7 @@
 // src/runtime/geo.h and THIRD_PARTY.md.
 
 #include "runtime/geo.h"
+#include "runtime/byte_order.h"
 
 #include <algorithm>
 #include <bit>
@@ -45,6 +46,8 @@ Geo::Geo(const std::vector<uint8_t> &polygons, const std::vector<uint8_t> &textu
         throw GeoFatal("bad polygon or texture ROM image");
     std::memcpy(polygon_rom_.data(), polygons.data(), polygon_rom_.size() * 4);
     std::memcpy(texture_rom_.data(), textures.data(), texture_rom_.size() * 2);
+    le_to_host(polygon_rom_.data(), polygon_rom_.size()); // little-endian words in the images
+    le_to_host(texture_rom_.data(), texture_rom_.size());
     raster_.texture_rom = texture_rom_.data();
     raster_.texture_rom_mask = uint32_t(texture_rom_.size() - 1);
     geo_.raster = &raster_;
@@ -1616,7 +1619,6 @@ GeoPtr Geo::geo_object_data(geo_state *geo, uint32_t opcode, GeoPtr input)
 	model2_3d_push(raster, tpa);
 	model2_3d_push(raster, tha);
 
-#ifdef M2_DC_SPEED
 	// Not shown: no polygons. The parsers change no state of their own; the
 	// rasterizer ends the command as after a parse (the two initial points,
 	// then attribute 0). What it leaves in its command buffer is written
@@ -1627,7 +1629,6 @@ GeoPtr Geo::geo_object_data(geo_state *geo, uint32_t opcode, GeoPtr input)
 			model2_3d_push(raster, 0);
 		return input;
 	}
-#endif
 
 	/* select where we're reading polygon information from */
 	if (oba & 0x01000000)

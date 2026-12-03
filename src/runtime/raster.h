@@ -51,6 +51,22 @@ public:
     void render(const std::vector<GeoPoly> &polys, int windows, const VideoMem &mem, int crtc_x, int crtc_y, int render_x,
                 int render_y, int clip_minx, int clip_maxx, int clip_miny, int clip_maxy);
 
+    // One band of the same frame, for drawing a frame on several threads
+    // (RasterPool): the rows of every `bands`-th strip of kBandRows rows,
+    // starting with strip `band`, drawn exactly as render() draws them (rows
+    // are independent: each is its own scanline of each polygon), so the bands
+    // put together are render()'s frame. Interleaved strips share the work
+    // evenly (the sky is cheaper than the road). Band 0 clears the whole layer
+    // as render() does; the others clear their own rows only.
+    static constexpr int kBandRows = 8;
+    void render_band(const std::vector<GeoPoly> &polys, int windows, const VideoMem &mem, int crtc_x, int crtc_y,
+                     int render_x, int render_y, int clip_minx, int clip_maxx, int clip_miny, int clip_maxy,
+                     int band, int bands);
+    bool owns_row(int y) const { return band_count_ <= 1 || (y / kBandRows) % band_count_ == band_index_; }
+    // Another raster's band (its rows, as render_band drew them) into this one's layer (same stride).
+    void copy_band_from(const Raster &other);
+    // The widescreen margin and the HUD move another raster draws with.
+    void copy_settings_from(const Raster &other);
     const uint32_t *pixels() const { return dest_.data(); } // stride() x 512, 0x00RRGGBB
     int stride() const { return stride_; }                   // 512, wider for widescreen
     // Widescreen (enhancement, 0 = off): callers shift x by `margin`; a polygon
@@ -83,6 +99,8 @@ public:
 
 private:
     int stride_ = 512, margin_ = 0;
+    int band_index_ = 0, band_count_ = 1;           // render_band, while it draws; render() draws every row
+    int last_band_index_ = 0, last_band_count_ = 1; // the last render_band's, for copy_band_from
     int hud_dx_ = 0;                           // HUD overlay move (0 = none)
     float hud_box_[4] = {0, 0, 0, 0};          // the condition box: x0, x1, y0, y1 (496-wide)
     uint16_t hud_z_ = 0;
@@ -102,6 +120,8 @@ private:
     std::vector<std::size_t> order_;
 #endif
 
+    void draw_frame(const std::vector<GeoPoly> &polys, int windows, int crtc_x, int crtc_y, int render_x,
+                    int render_y, int clip_minx, int clip_maxx, int clip_miny, int clip_maxy);
     void render_one(GeoPoly poly, int crtc_x, int crtc_y, int render_x, int render_y, int clip_minx, int clip_maxx,
                     int clip_miny, int clip_maxy);
     template <bool Translucent> void draw_scanline_solid(int32_t y, int32_t x0, int32_t x1, const float *start, const float *dpdx, const Extra &o);

@@ -1,0 +1,97 @@
+name: Xbox 360 build
+# The Xbox 360 build without ROM data (platform/xbox360/README.md, "CI"):
+#   big-endian   the runtime's results on big-endian PowerPC (under qemu) against the PC's, every ROM-free
+#                test on both byte orders, the frontend's controller mapping and audio mixer
+#   xex-compile  xsdk and its toolchain (cached), then the runtime and the frontend compiled for the console
+# The playable .xex needs your ROM set: the release workflow (xbox360-release.yml) or your own machine.
+on:
+  push:
+    paths: ['platform/xbox360/**', 'platform/vita/audio_rate.h', 'platform/vita/controls.h', 'src/**', 'cmake/**',
+            'CMakeLists.txt', 'scripts/setup.py', 'scripts/setup_xsdk.py', 'scripts/build_xbox360.py',
+            'scripts/build_vita.py', 'tests/test_endian_parity.cpp', 'tests/test_xbox360_*.cpp',
+            '.github/workflows/xbox360.yml']
+  pull_request:
+    paths: ['platform/xbox360/**', 'platform/vita/audio_rate.h', 'platform/vita/controls.h', 'src/**', 'cmake/**',
+            'CMakeLists.txt', 'scripts/setup.py', 'scripts/setup_xsdk.py', 'scripts/build_xbox360.py',
+            'scripts/build_vita.py', 'tests/test_endian_parity.cpp', 'tests/test_xbox360_*.cpp',
+            '.github/workflows/xbox360.yml']
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  big-endian:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host tools and the PowerPC cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-powerpc-linux-gnu qemu-user-static
+      - name: Fetch the pinned runtime dependencies
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import setup
+          os.makedirs(setup.EXTERN, exist_ok=True)
+          setup.fetch(*setup.SOFTFLOAT, "softfloat")
+          setup.fetch(*setup.YMFM, "ymfm")
+          PY
+      - name: Build the runtime, the tools and the ROM-free tests for the PC and for big-endian PowerPC
+        run: |
+          cmake -S . -B build/le -G Ninja -DCMAKE_BUILD_TYPE=Release -DM2_DESKTOP_APP=OFF
+          cmake --build build/le
+          cmake -S . -B build/be -G Ninja -DCMAKE_BUILD_TYPE=Release -DM2_DESKTOP_APP=OFF -DM2_SOFTFLOAT_PORTABLE=ON \
+            -DCMAKE_TOOLCHAIN_FILE=platform/xbox360/cmake/ppc-linux-qemu.cmake
+          cmake --build build/be
+      - name: The same results on both byte orders
+        run: |
+          set -e
+          for t in test_endian_parity test_endian_parity_fast; do
+            build/le/$t | sed 's/little-endian/E/' > le.txt
+            qemu-ppc-static build/be/$t | sed 's/big-endian/E/' > be.txt
+            cat le.txt be.txt
+            diff le.txt be.txt
+          done
+      - name: Every ROM-free test on both byte orders
+        run: |
+          ctest --test-dir build/le --output-on-failure
+          # qemu runs each test (CMAKE_CROSSCOMPILING_EMULATOR); the Lua tests are Python scripts, PC only.
+          ctest --test-dir build/be --output-on-failure -E '^lua_'
+
+  xex-compile:
+    runs-on: ubuntu-24.04
+    env:
+      XSDK_TOOLCHAIN: /home/runner/xsdk-gcc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build cmake python3 curl xz-utils bzip2 texinfo bison flex \
+            libgmp-dev libmpfr-dev libmpc-dev glslang-tools
+      - name: The xsdk toolchain (cached per xsdk pin; building it takes about an hour)
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/xsdk-gcc
+          key: xsdk-gcc-${{ runner.os }}-${{ hashFiles('scripts/setup_xsdk.py') }}
+      - name: Fetch the pinned runtime dependencies
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import setup
+          os.makedirs(setup.EXTERN, exist_ok=True)
+          setup.fetch(*setup.SOFTFLOAT, "softfloat")
+          setup.fetch(*setup.YMFM, "ymfm")
+          PY
+      - name: xsdk and its toolchain
+        run: python3 scripts/setup_xsdk.py --jobs 4
+      - name: Compile the runtime and the frontend for the console without ROM data
+        run: python3 scripts/build_xbox360.py --compile-check --jobs 4
+      # Deliberately no game-code stubs, ROM secrets, .xex or artifact upload here.

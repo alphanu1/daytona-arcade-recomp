@@ -18,9 +18,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <vector>
 
 namespace rt {
+class RasterPool;
 
 class Video {
 public:
@@ -110,6 +113,12 @@ public:
         return uint16_t(((value >> 7) & 255) * 16 + ((x & 1) ? (packed & 15) : (packed >> 4)));
     }
 #endif
+    // External 3D, not the desktop's: the System 24 layers still composed on the CPU, behind the polygons
+    // (background_layer) and in front (foreground_layer), for a frontend that draws only the polygons itself
+    // (the Xbox 360's). Off: the Vita's, whose GPU draws the tile layers from the cached tile textures, so
+    // the CPU composes nothing while system24_gpu_compatible().
+    void set_cpu_layers(bool enabled) { cpu_layers_ = enabled; }
+    bool cpu_layers() const { return cpu_layers_; }
     void set_gpu_background(bool enabled) { gpu_background_ = enabled; }
     bool gpu_background() const { return external_3d_ && gpu_background_ && margin_; }
     // Like desktop main: only relocated per-item HUDs need the CPU front layer.
@@ -204,6 +213,14 @@ public:
     const Raster &raster() const { return raster_; }
     bool rendered_now() const { return rendered_now_; } // the last update drew the 3D layer afresh
     uint64_t raster_hash() const { return raster_.hash(0, 495, 0, 383); }
+
+    // The 3D layer drawn in horizontal bands on this many threads (RasterPool):
+    // the same pixels, sooner on a console with several slow cores. 1: on the
+    // calling thread only, as before. on_thread_start runs first on each
+    // worker thread (index from 1), to place it. Only in builds that define
+    // M2_RASTER_THREADS and compile raster_pool.cpp; elsewhere it does nothing.
+    void set_raster_threads(int threads, std::function<void(int)> on_thread_start = {});
+    int raster_threads() const;
 
     using ProfileClock = uint64_t (*)();
     void set_profile_clock(ProfileClock clock) { profile_clock_ = clock; }
@@ -306,7 +323,7 @@ private:
     VideoMem gpu_mem_{};
     int gpu_windows_ = 0;
     size_t poly_count_ = 0;
-    bool external_3d_ = false, desktop_ = false;
+    bool external_3d_ = false, desktop_ = false, cpu_layers_ = false;
     std::vector<uint16_t> gpu_tile_words_;
     std::vector<uint32_t> gpu_pens_;
     uint64_t instance_;
@@ -338,6 +355,7 @@ private:
     void copy_front_hud_to_edges(std::vector<uint32_t> &out); // width() wide
     bool write_tracking_ = false, tile_memory_touched_ = false, character_memory_touched_ = false;
     Raster raster_;
+    std::shared_ptr<RasterPool> raster_pool_; // set_raster_threads; shared so Video stays copyable
     bool rendered_now_ = false, render_done_ = false;
 };
 
