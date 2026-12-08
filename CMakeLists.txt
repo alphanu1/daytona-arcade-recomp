@@ -200,7 +200,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/extern/sdl3/CMakeLists.txt)
         # rule, for our code) rejects SDL's float constant tables (C2099).
         get_directory_property(M2_COMPILE_OPTIONS COMPILE_OPTIONS)
         set_directory_properties(PROPERTIES COMPILE_OPTIONS "")
-        add_subdirectory(${CMAKE_SOURCE_DIR}/extern/sdl3 ${CMAKE_BINARY_DIR}/sdl3 EXCLUDE_FROM_ALL SYSTEM)
+        # add_subdirectory(... SYSTEM) needs CMake 3.25; we require only 3.20.
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/extern/sdl3 ${CMAKE_BINARY_DIR}/sdl3 EXCLUDE_FROM_ALL SYSTEM)
+        else()
+            add_subdirectory(${CMAKE_SOURCE_DIR}/extern/sdl3 ${CMAKE_BINARY_DIR}/sdl3 EXCLUDE_FROM_ALL)
+        endif()
         set_directory_properties(PROPERTIES COMPILE_OPTIONS "${M2_COMPILE_OPTIONS}")
     endif()
 
