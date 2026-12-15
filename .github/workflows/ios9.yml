@@ -50,6 +50,8 @@ jobs:
         run: |
           curl -fL -o sdl2.tgz https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.0.14.tar.gz
           tar xf sdl2.tgz
+          sed -i 's/-Werror=declaration-after-statement/-Wno-error=declaration-after-statement/g' SDL-release-2.0.14/CMakeLists.txt
+          grep -n 'declaration-after-statement' SDL-release-2.0.14/CMakeLists.txt
           cmake -S SDL-release-2.0.14 -B build-sdl -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7-sdl.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
