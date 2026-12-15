@@ -52,6 +52,12 @@ jobs:
           tar xf sdl2.tgz
           sed -i 's/-Werror=declaration-after-statement/-Wno-error=declaration-after-statement/g' SDL-release-2.0.14/CMakeLists.txt
           grep -n 'declaration-after-statement' SDL-release-2.0.14/CMakeLists.txt
+          # iOS: use the iOS url opener, not the macOS (Cocoa) one
+          sed -i 's#src/misc/macosx#src/misc/ios#g' SDL-release-2.0.14/CMakeLists.txt
+          # iOS 9 audio session: no A2DP/AirPlay options, no setCategory:mode:options:
+          sed -i -e 's/AVAudioSessionCategoryOptionAllowBluetoothA2DP/0/' -e 's/AVAudioSessionCategoryOptionAllowAirPlay/0/' -e 's/\[session setCategory:category mode:mode options:options error:&err\]/[session setCategory:category withOptions:options error:\&err]/' SDL-release-2.0.14/src/audio/coreaudio/SDL_coreaudio.m
+          grep -n 'setCategory' SDL-release-2.0.14/src/audio/coreaudio/SDL_coreaudio.m
+          ls SDL-release-2.0.14/src/misc/ios
           cmake -S SDL-release-2.0.14 -B build-sdl -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7-sdl.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
