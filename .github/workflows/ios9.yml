@@ -31,6 +31,7 @@ jobs:
       - name: Build libc++ / libc++abi (static, armv7 iOS 9)
         run: |
           git clone --depth 1 --branch llvmorg-18.1.8 https://github.com/llvm/llvm-project.git
+          cat platform/ios9/chrono_shim.h llvm-project/libcxx/src/chrono.cpp > chrono.new && mv chrono.new llvm-project/libcxx/src/chrono.cpp
           cmake -S llvm-project/runtimes -B build-libcxx -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/libcxx \
