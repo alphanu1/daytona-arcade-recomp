@@ -19,7 +19,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld cmake ninja-build python3 git zip unzip curl ldid \
+          sudo apt-get install -y clang lld cmake ninja-build python3 git zip unzip curl \
             libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config autoconf automake libtool llvm-dev
           clang --version
 
@@ -86,7 +86,7 @@ jobs:
           mkdir -p Payload/Daytona.app
           cp build-ios9/daytona Payload/Daytona.app/
           cp platform/ios9/Info.plist Payload/Daytona.app/
-          ldid -S Payload/Daytona.app/daytona
+          true
           zip -qr Daytona-ios9.ipa Payload
 
       - uses: actions/upload-artifact@v4
