@@ -61,8 +61,8 @@ jobs:
           cmake -S SDL-release-2.0.14 -B build-sdl -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7-sdl.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
-            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_HIDAPI=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF
-          cmake --build build-sdl -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-sdl 2>&1 | tail -n 60; exit 1; }
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DHIDAPI=OFF -DSDL_HIDAPI=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF -DVIDEO_METAL=OFF -DRENDER_METAL=OFF -DVIDEO_VULKAN=OFF
+          cmake --build build-sdl -j$(nproc) -- -k 0 > sdl-build.log 2>&1 || { echo '=== SDL ERRORS (all) ==='; bash platform/ios9/errsum.sh sdl-build.log 90; exit 1; }
           cmake --install build-sdl
 
       # Host build: fetches deps and recompiles the game from roms/daytona.zip
@@ -82,8 +82,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=daytona \
             -DDAYTONA_GEN_ROOT=$GEN_ROOT \
             -DDAYTONA_SDL2_PREFIX=$PREFIX/sdl2 -DDAYTONA_LIBCXX_PREFIX=$PREFIX/libcxx
-          cmake --build build-ios9 -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-ios9 2>&1 | tail -n 60; exit 1; }
-          true
+          cmake --build build-ios9 -j$(nproc) -- -k 0 > build-ios9.log 2>&1 || { echo '=== GAME BUILD ERRORS (all) ==='; bash platform/ios9/errsum.sh build-ios9.log 90; exit 1; }
 
       - name: Package IPA
         run: |
