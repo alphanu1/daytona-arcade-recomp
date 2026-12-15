@@ -35,11 +35,15 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/libcxx \
             -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+            -DLLVM_DEFAULT_TARGET_TRIPLE=armv7-apple-ios9.0 \
+            -DLIBCXX_TARGET_TRIPLE=armv7-apple-ios9.0 -DLIBCXXABI_TARGET_TRIPLE=armv7-apple-ios9.0 \
+            -DCMAKE_CXX_FLAGS="-D_LIBCPP_HAS_NO_C11_ALIGNED_ALLOC" \
+            -DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF \
             -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
             -DLIBCXX_ENABLE_FILESYSTEM=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
             -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
             -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF
-          cmake --build build-libcxx -j$(nproc)
+          cmake --build build-libcxx -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-libcxx 2>&1 | tail -n 60; exit 1; }
           cmake --install build-libcxx
 
       - name: Build SDL2 (static, iOS)
@@ -50,7 +54,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
             -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF
-          cmake --build build-sdl -j$(nproc)
+          cmake --build build-sdl -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-sdl 2>&1 | tail -n 60; exit 1; }
           cmake --install build-sdl
 
       # Host build: fetches deps and recompiles the game from roms/daytona.zip
@@ -70,7 +74,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=daytona \
             -DDAYTONA_GEN_ROOT=$GEN_ROOT \
             -DDAYTONA_SDL2_PREFIX=$PREFIX/sdl2 -DDAYTONA_LIBCXX_PREFIX=$PREFIX/libcxx
-          cmake --build build-ios9 -j$(nproc) 2>&1 | tee build-ios9.log
+          cmake --build build-ios9 -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-ios9 2>&1 | tail -n 60; exit 1; }
+          true
 
       - name: Package IPA
         run: |

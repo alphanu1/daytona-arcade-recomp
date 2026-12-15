@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
-add_compile_options(-O3 -fno-fast-math -ffp-contract=off -ffunction-sections -fdata-sections -w)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-D_LIBCPP_HAS_NO_C11_ALIGNED_ALLOC> -O3 -fno-fast-math -ffp-contract=off -ffunction-sections -fdata-sections -w)
 
 set(DAYTONA_GEN_ROOT "${ROOT}/build/gen" CACHE PATH "Host-generated i960/TGP/68000 C++ root")
 set(DAYTONA_ROMSET "daytona" CACHE STRING "daytona93 or daytona (Revision A)")
