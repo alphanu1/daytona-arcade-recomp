@@ -48,12 +48,12 @@ jobs:
 
       - name: Build SDL2 (static, iOS)
         run: |
-          curl -L -o sdl2.tgz https://github.com/libsdl-org/SDL/releases/download/release-2.0.14/SDL2-2.0.14.tar.gz
+          curl -fL -o sdl2.tgz https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.0.14.tar.gz
           tar xf sdl2.tgz
-          cmake -S SDL2-2.0.14 -B build-sdl -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+          cmake -S SDL-release-2.0.14 -B build-sdl -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7-sdl.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
-            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_HIDAPI=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF
           cmake --build build-sdl -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-sdl 2>&1 | tail -n 60; exit 1; }
           cmake --install build-sdl
 
