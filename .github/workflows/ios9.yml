@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld cmake ninja-build python3 git zip unzip curl \
-            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config autoconf automake libtool llvm-dev libblocksruntime-dev libbsd-dev liblzma-dev patch
+            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config autoconf automake libtool llvm-dev libblocksruntime-dev libdispatch-dev libkqueue-dev libbsd-dev liblzma-dev patch
           clang --version
 
       - name: Unpack SDK
