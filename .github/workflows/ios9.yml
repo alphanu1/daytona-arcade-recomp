@@ -19,14 +19,27 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm cmake ninja-build python3 git zip unzip curl \
-            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config
+          sudo apt-get install -y clang lld llvm llvm-dev cmake ninja-build python3 git zip unzip curl make patch \
+            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config libdispatch-dev libblocksruntime-dev libkqueue-dev libbsd-dev liblzma-dev autoconf automake libtool
           clang --version
 
       - name: Unpack SDK
         run: |
           unzip -q sdk/iPhoneOS9.3.sdk.zip -d "$GITHUB_WORKSPACE"
           ls "$IOS_SDK/usr/include" | head -3
+
+      - name: Build libtapi + cctools-port (Apple ld64 for armv7)
+        run: |
+          git clone --depth 1 https://github.com/tpoechtrager/apple-libtapi.git
+          (cd apple-libtapi && INSTALLPREFIX=/usr/local ./build.sh && sudo INSTALLPREFIX=/usr/local ./install.sh)
+          git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git
+          cd cctools-port/cctools
+          ac_cv_lib_dispatch_dispatch_once=yes ac_cv_lib_BlocksRuntime__Block_release=yes \
+            ./configure --target=arm-apple-darwin11 --prefix=/usr/local --with-libtapi=/usr/local
+          make -j$(nproc)
+          sudo make install
+          ls /usr/local/bin | grep arm-apple-darwin11 | head -20
+          /usr/local/bin/arm-apple-darwin11-ld -v 2>&1 | head -2 || true
 
       - name: Build libc++ / libc++abi (static, armv7 iOS 9)
         run: |
