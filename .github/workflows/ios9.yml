@@ -45,6 +45,9 @@ jobs:
             -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF
           cmake --build build-libcxx -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-libcxx 2>&1 | tail -n 60; exit 1; }
           cmake --install build-libcxx
+          # <fstream> is compiled out when libc++ is built without filesystem; the game only needs plain fstream
+          sed -i '/_LIBCPP_HAS_NO_FILESYSTEM/d' $PREFIX/libcxx/include/c++/v1/__config_site
+          grep -n 'FILESYSTEM' $PREFIX/libcxx/include/c++/v1/__config_site || echo 'filesystem define removed'
 
       - name: Build SDL2 (static, iOS)
         run: |
@@ -81,6 +84,11 @@ jobs:
 
       - name: Cross-compile for iOS 9 armv7
         run: |
+          # libc++ was built without filesystem, which also hides <fstream>. The game needs only fstream,
+          # so re-enable the headers (game code never calls std::filesystem functions).
+          grep -n 'NO_FILESYSTEM' $PREFIX/libcxx/include/c++/v1/__config_site || true
+          sed -i '/_LIBCPP_HAS_NO_FILESYSTEM/d' $PREFIX/libcxx/include/c++/v1/__config_site
+          grep -c 'NO_FILESYSTEM' $PREFIX/libcxx/include/c++/v1/__config_site || true
           cmake -S platform/ios9 -B build-ios9 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=daytona \
