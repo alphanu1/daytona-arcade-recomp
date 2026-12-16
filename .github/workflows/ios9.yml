@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm llvm-dev cmake ninja-build python3 git zip unzip curl make patch \
-            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config libdispatch-dev libblocksruntime-dev libkqueue-dev libbsd-dev liblzma-dev autoconf automake libtool
+            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config libblocksruntime-dev libkqueue-dev libbsd-dev liblzma-dev autoconf automake libtool
           clang --version
 
       - name: Unpack SDK
@@ -28,13 +28,26 @@ jobs:
           unzip -q sdk/iPhoneOS9.3.sdk.zip -d "$GITHUB_WORKSPACE"
           ls "$IOS_SDK/usr/include" | head -3
 
+      - name: Build libdispatch from source (needed by ld64)
+        run: |
+          git clone --depth 1 --branch swift-5.10-RELEASE https://github.com/swiftlang/swift-corelibs-libdispatch.git || git clone --depth 1 https://github.com/swiftlang/swift-corelibs-libdispatch.git
+          cmake -S swift-corelibs-libdispatch -B build-dispatch -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_SWIFT=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build build-dispatch -j$(nproc)
+          sudo cmake --install build-dispatch
+          sudo ldconfig
+          ls /usr/local/lib | grep -i -E "dispatch|Blocks" || true
+          ls /usr/local/include | grep -i -E "dispatch|Block" || true
+
       - name: Build libtapi + cctools-port (Apple ld64 for armv7)
         run: |
           git clone --depth 1 https://github.com/tpoechtrager/apple-libtapi.git
           (cd apple-libtapi && INSTALLPREFIX=/usr/local ./build.sh && sudo INSTALLPREFIX=/usr/local ./install.sh)
           git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git
           cd cctools-port/cctools
-          ac_cv_lib_dispatch_dispatch_once=yes ac_cv_lib_BlocksRuntime__Block_release=yes \
+          CPPFLAGS=-I/usr/local/include LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib" \
+            ac_cv_lib_dispatch_dispatch_once=yes ac_cv_lib_BlocksRuntime__Block_release=yes \
             ./configure --target=arm-apple-darwin11 --prefix=/usr/local --with-libtapi=/usr/local
           make -j$(nproc)
           sudo make install
