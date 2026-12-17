@@ -100,6 +100,7 @@ jobs:
             -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DHIDAPI=OFF -DSDL_HIDAPI=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF -DVIDEO_METAL=OFF -DRENDER_METAL=OFF -DVIDEO_VULKAN=OFF
           cmake --build build-sdl -j$(nproc) -- -k 0 > sdl-build.log 2>&1 || { echo '=== SDL ERRORS (all) ==='; bash platform/ios9/errsum.sh sdl-build.log 90; exit 1; }
           cmake --install build-sdl
+          llvm-nm -A $PREFIX/sdl2/lib/libSDL2.a 2>/dev/null | grep -E 'SDL_UIKitRunApp|SDL_main' | head -5 || echo 'nm check skipped'
 
       # Host build: fetches deps and recompiles the game from roms/daytona.zip
       - name: Host setup + recompile
