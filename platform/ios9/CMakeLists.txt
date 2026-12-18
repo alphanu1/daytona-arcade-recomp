@@ -62,11 +62,12 @@ file(GLOB GEN CONFIGURE_DEPENDS "${DAYTONA_GEN_ROOT}/${DAYTONA_ROMSET}/*.cpp")
 list(APPEND GEN "${DAYTONA_GEN_ROOT}/${DAYTONA_ROMSET}_tgp/tgp_gen.cpp" "${DAYTONA_GEN_ROOT}/${DAYTONA_ROMSET}_snd/snd_gen.cpp")
 set_source_files_properties(${GEN} PROPERTIES COMPILE_OPTIONS "-Wno-unused-label;-O2")
 
-add_executable(daytona main.cpp ios_main.c ${GEN})
+add_executable(daytona main.cpp ios_main.c fstream_inst.cpp ${GEN})
 target_include_directories(daytona PRIVATE ${VITA} ${DAYTONA_SDL2_PREFIX}/include/SDL2)
 target_compile_definitions(daytona PRIVATE DAYTONA_ROM_NAME="${DAYTONA_ROMSET}.zip")
 target_link_libraries(daytona PRIVATE rt ${DAYTONA_SDL2_PREFIX}/lib/libSDL2.a ${CXXLIBS}
     "-framework UIKit" "-framework Foundation" "-framework OpenGLES" "-framework QuartzCore"
     "-framework CoreGraphics" "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreMotion"
     "-framework GameController" "-framework AVFoundation" "-framework CoreFoundation" "-framework Metal")
-target_link_options(daytona PRIVATE -Wl,-dead_strip -Wl,-ObjC)
+# these libsystem_platform routines are missing from this SDK's .tbd stubs; bind them at launch
+target_link_options(daytona PRIVATE -Wl,-dead_strip -Wl,-ObjC -Wl,-U,_memchr -Wl,-U,_memcmp -Wl,-U,_memcpy -Wl,-U,_memmove -Wl,-U,_memset -Wl,-U,_memset_pattern4 -Wl,-U,_memset_pattern8 -Wl,-U,_memset_pattern16 -Wl,-U,_strchr -Wl,-U,_strcmp -Wl,-U,_strncmp)
