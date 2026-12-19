@@ -64,7 +64,16 @@ set_source_files_properties(${GEN} PROPERTIES COMPILE_OPTIONS "-Wno-unused-label
 
 add_executable(daytona main.cpp ios_main.c fstream_inst.cpp ${GEN})
 target_include_directories(daytona PRIVATE ${VITA} ${DAYTONA_SDL2_PREFIX}/include/SDL2)
-target_compile_definitions(daytona PRIVATE DAYTONA_ROM_NAME="${DAYTONA_ROMSET}.zip")
+if(DAYTONA_ROMSET STREQUAL "daytona")
+    set(DAYTONA_SAVE_PREFIX "")
+    set(DAYTONA_TITLE "DAYTONA USA")
+else()
+    set(DAYTONA_SAVE_PREFIX "${DAYTONA_ROMSET}_")   # each ROM set keeps its own saves
+    set(DAYTONA_TITLE "DAYTONA USA 93")
+endif()
+target_compile_definitions(daytona PRIVATE DAYTONA_ROM_NAME="${DAYTONA_ROMSET}.zip"
+    "DAYTONA_SAVE_PREFIX=\"${DAYTONA_SAVE_PREFIX}\"" "DAYTONA_TITLE=\"${DAYTONA_TITLE}\"")
+set_target_properties(daytona PROPERTIES OUTPUT_NAME ${DAYTONA_ROMSET})
 target_link_libraries(daytona PRIVATE rt ${DAYTONA_SDL2_PREFIX}/lib/libSDL2.a ${CXXLIBS}
     "-framework UIKit" "-framework Foundation" "-framework OpenGLES" "-framework QuartzCore"
     "-framework CoreGraphics" "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreMotion"
