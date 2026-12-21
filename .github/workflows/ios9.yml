@@ -1,0 +1,232 @@
+name: iOS 9 armv7 (iPad 2) build
+on:
+  workflow_dispatch:
+    inputs:
+      fast_code:
+        description: "Fast game code (Vita fast-inaccuracy mode)"
+        type: boolean
+        default: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      IOS_SDK: ${{ github.workspace }}/iPhoneOS9.3.sdk
+      PREFIX: ${{ github.workspace }}/deps
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - name: Check inputs
+        run: |
+          # A ROM zip that is not the right MAME set would stop the whole setup: set it aside instead.
+          check_set() { # name, then the four program ROM files that must be inside
+            local n=$1; shift
+            [ -f roms/$n.zip ] || return 0
+            local list; list=$(unzip -Z1 roms/$n.zip 2>/dev/null | sed 's#.*/##')
+            for f in "$@"; do
+              echo "$list" | grep -qx "$f" || { echo "== roms/$n.zip is not a valid '$n' set (missing $f): ignored"; mv roms/$n.zip roms/$n.zip.rejected; return 0; }
+            done
+            echo "== roms/$n.zip looks right"
+          }
+          check_set daytona93 epr-16530a.12 epr-16531a.13 epr-16534a.6 epr-16535a.7
+          check_set daytona epr-16722a.12 epr-16723a.13 epr-16724a.6 epr-16725a.7
+          { test -f roms/daytona.zip || test -f roms/daytona93.zip; } || { echo "No valid ROM set in roms/ (daytona.zip = Revision A, daytona93.zip = Deluxe '93)"; exit 1; }
+          test -f sdk/iPhoneOS9.3.sdk.zip || { echo "Missing sdk/iPhoneOS9.3.sdk.zip"; exit 1; }
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm llvm-dev cmake ninja-build python3 git zip unzip curl make patch \
+            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config libblocksruntime-dev libkqueue-dev libbsd-dev liblzma-dev autoconf automake libtool
+          clang --version
+
+      - name: Unpack SDK
+        run: |
+          unzip -q sdk/iPhoneOS9.3.sdk.zip -d "$GITHUB_WORKSPACE"
+          ls "$IOS_SDK/usr/include" | head -3
+          # this SDK dump has no liblaunch stub although libSystem re-exports it: drop that entry
+          grep -rl 'usr/lib/system/liblaunch.dylib' "$IOS_SDK" --include=*.tbd | xargs -r sed -i -e 's#/usr/lib/system/liblaunch.dylib, ##' -e 's#, /usr/lib/system/liblaunch.dylib##'
+          grep -rn 'liblaunch' "$IOS_SDK/usr/lib/libSystem.B.tbd" || echo 'liblaunch entry removed'
+
+      - name: Build libdispatch from source (needed by ld64)
+        run: |
+          git clone --depth 1 --branch swift-5.10-RELEASE https://github.com/swiftlang/swift-corelibs-libdispatch.git || git clone --depth 1 https://github.com/swiftlang/swift-corelibs-libdispatch.git
+          cmake -S swift-corelibs-libdispatch -B build-dispatch -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_SWIFT=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build build-dispatch -j$(nproc)
+          sudo cmake --install build-dispatch
+          sudo ldconfig
+          ls /usr/local/lib | grep -i -E "dispatch|Blocks" || true
+          ls /usr/local/include | grep -i -E "dispatch|Block" || true
+
+      - name: Build libtapi + cctools-port (Apple ld64 for armv7)
+        run: |
+          git clone --depth 1 https://github.com/tpoechtrager/apple-libtapi.git
+          (cd apple-libtapi && INSTALLPREFIX=/usr/local ./build.sh && sudo INSTALLPREFIX=/usr/local ./install.sh)
+          git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git
+          cd cctools-port/cctools
+          CPPFLAGS=-I/usr/local/include LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib" \
+            ac_cv_lib_dispatch_dispatch_once=yes ac_cv_lib_BlocksRuntime__Block_release=yes \
+            ./configure --target=arm-apple-darwin11 --prefix=/usr/local --with-libtapi=/usr/local
+          make -j$(nproc)
+          sudo make install
+          ls /usr/local/bin | grep arm-apple-darwin11 | head -20
+          /usr/local/bin/arm-apple-darwin11-ld -v 2>&1 | head -2 || true
+
+      - name: Build libc++ / libc++abi (static, armv7 iOS 9)
+        run: |
+          git clone --depth 1 --branch llvmorg-18.1.8 https://github.com/llvm/llvm-project.git
+          cmake -S llvm-project/runtimes -B build-libcxx -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/libcxx \
+            -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+            -DLLVM_DEFAULT_TARGET_TRIPLE=armv7-apple-ios9.0 \
+            -DLIBCXX_TARGET_TRIPLE=armv7-apple-ios9.0 -DLIBCXXABI_TARGET_TRIPLE=armv7-apple-ios9.0 \
+            -DCMAKE_CXX_FLAGS="-D_LIBCPP_HAS_NO_C11_ALIGNED_ALLOC -include $PWD/platform/ios9/chrono_shim.h" \
+            -DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF \
+            -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
+            -DLIBCXX_ENABLE_FILESYSTEM=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+            -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
+            -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF
+          cmake --build build-libcxx -j$(nproc) || { echo '=== BUILD FAILED, serial rerun for the error ==='; cmake --build build-libcxx 2>&1 | tail -n 60; exit 1; }
+          cmake --install build-libcxx
+          # <fstream> is compiled out when libc++ is built without filesystem; the game only needs plain fstream
+          sed -i '/_LIBCPP_HAS_NO_FILESYSTEM/d' $PREFIX/libcxx/include/c++/v1/__config_site
+          grep -n 'FILESYSTEM' $PREFIX/libcxx/include/c++/v1/__config_site || echo 'filesystem define removed'
+
+      - name: Build SDL2 (static, iOS)
+        run: |
+          curl -fL -o sdl2.tgz https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.0.14.tar.gz
+          tar xf sdl2.tgz
+          sed -i 's/-Werror=declaration-after-statement/-Wno-error=declaration-after-statement/g' SDL-release-2.0.14/CMakeLists.txt
+          grep -n 'declaration-after-statement' SDL-release-2.0.14/CMakeLists.txt
+          # iOS: use the iOS url opener, not the macOS (Cocoa) one
+          sed -i 's#src/misc/macosx#src/misc/ios#g' SDL-release-2.0.14/CMakeLists.txt
+          # iOS 9 audio session: no A2DP/AirPlay options, no setCategory:mode:options:
+          sed -i -e 's/AVAudioSessionCategoryOptionAllowBluetoothA2DP/0/' -e 's/AVAudioSessionCategoryOptionAllowAirPlay/0/' -e 's/\[session setCategory:category mode:mode options:options error:&err\]/[session setCategory:category withOptions:options error:\&err]/' SDL-release-2.0.14/src/audio/coreaudio/SDL_coreaudio.m
+          grep -n 'setCategory' SDL-release-2.0.14/src/audio/coreaudio/SDL_coreaudio.m
+          ls SDL-release-2.0.14/src/misc/ios
+          # iOS 10/11-only UIKit bits
+          sed -i 's/UIApplicationOpenURLOptionsKey/NSString */g' SDL-release-2.0.14/src/video/uikit/SDL_uikitappdelegate.m
+          sed -i -E 's/\[[A-Za-z_][A-Za-z0-9_]* (setNeedsUpdateOfHomeIndicatorAutoHidden|setNeedsUpdateOfScreenEdgesDeferringSystemGestures)\]//' SDL-release-2.0.14/src/video/uikit/SDL_uikitviewcontroller.m
+          grep -n 'OpenURLOptions\|NeedsUpdateOf' SDL-release-2.0.14/src/video/uikit/SDL_uikitappdelegate.m SDL-release-2.0.14/src/video/uikit/SDL_uikitviewcontroller.m || true
+          cmake -S SDL-release-2.0.14 -B build-sdl -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7-sdl.toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DHIDAPI=OFF -DSDL_HIDAPI=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF -DVIDEO_METAL=OFF -DRENDER_METAL=OFF -DVIDEO_VULKAN=OFF
+          cmake --build build-sdl -j$(nproc) -- -k 0 > sdl-build.log 2>&1 || { echo '=== SDL ERRORS (all) ==='; bash platform/ios9/errsum.sh sdl-build.log 90; exit 1; }
+          cmake --install build-sdl
+          llvm-nm -A $PREFIX/sdl2/lib/libSDL2.a 2>/dev/null | grep -E 'GLES2?_CreateRenderer' | head -4 || true
+          llvm-nm -A $PREFIX/sdl2/lib/libSDL2.a 2>/dev/null | grep -E 'SDL_UIKitRunApp|SDL_main' | head -5 || echo 'nm check skipped'
+
+      # Host build: fetches deps and recompiles the game from roms/daytona.zip
+      - name: Host setup + recompile
+        run: ./setup.sh
+
+      - name: Fast game code (Vita fast-inaccuracy mode)
+        if: ${{ inputs.fast_code }}
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import sys, pathlib
+          sys.path.insert(0, 'scripts')
+          import build_vita as b
+          for game, host_dir in (('daytona93', 'build'), ('daytona', 'build-daytona')):
+              if not pathlib.Path('roms/%s.zip' % game).exists():
+                  continue
+              host = pathlib.Path(host_dir).resolve()
+              try:
+                  out, desc = b.vita_code(host, host / 'gen', host, 'fast_inaccuracy', game)
+                  print('fast code', game, '->', out, '|', desc)
+              except Exception as e:
+                  print('fast code FAILED for', game, '->', e, '(the default code is used instead)')
+          PY
+
+      - name: Cross-compile for iOS 9 armv7 (each ROM set found in roms/)
+        run: |
+          # libc++ was built without filesystem, which also hides <fstream>. The game needs only fstream,
+          # so re-enable the headers (game code never calls std::filesystem functions).
+          sed -i '/_LIBCPP_HAS_NO_FILESYSTEM/d' $PREFIX/libcxx/include/c++/v1/__config_site
+          for SET in daytona daytona93; do
+            if [ ! -f roms/$SET.zip ]; then echo "== $SET: no ROM in roms/, skipped"; continue; fi
+            if [ "$SET" = daytona93 ]; then HOST=build; else HOST=build-daytona; fi
+            if [ -f $HOST/gen_vita/$SET/gen_table.cpp ]; then GEN=$PWD/$HOST/gen_vita; echo "== $SET: using FAST game code"
+            elif [ -f $HOST/gen/$SET/gen_table.cpp ]; then GEN=$PWD/$HOST/gen; echo "== $SET: using the default game code"
+            else echo "== $SET: generated code not found under $HOST/"; continue; fi
+            for V in cpu gpu; do
+              if [ $V = gpu ]; then GPU=ON; DIR=build-ios9-$SET-gpu; else GPU=OFF; DIR=build-ios9-$SET; fi
+              echo "== $SET ($V): configuring"
+              cmake -S platform/ios9 -B $DIR -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+                -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=$SET -DDAYTONA_GEN_ROOT=$GEN -DDAYTONA_GPU=$GPU \
+                -DDAYTONA_SDL2_PREFIX=$PREFIX/sdl2 -DDAYTONA_LIBCXX_PREFIX=$PREFIX/libcxx
+              cmake --build $DIR -j$(nproc) -- -k 0 > $DIR.log 2>&1 || {
+                echo "=== BUILD ERRORS ($SET $V) ==="; bash platform/ios9/errsum.sh $DIR.log 90
+                echo '=== LAST 40 LINES OF LOG ==='; tail -n 40 $DIR.log | cut -c1-250; }
+            done
+          done
+          ls -la build-ios9-*/daytona* 2>/dev/null | grep -v 'cmake\|CMake' || true
+          if [ ! -f build-ios9-daytona/daytona ] && [ ! -f build-ios9-daytona93/daytona93 ]; then echo "nothing was built"; exit 1; fi
+
+      - name: Package IPA and DEB
+        run: |
+          mkdir -p deb/Applications deb/var/mobile/daytona/defaults deb/DEBIAN
+          for SET in daytona daytona93; do
+            for V in cpu gpu; do
+              if [ $V = gpu ]; then BIN=build-ios9-$SET-gpu/${SET}gpu; SUF=GPU; SFX=-gpu; ARG=gpu; else BIN=build-ios9-$SET/$SET; SUF=""; SFX=""; ARG=cpu; fi
+              [ -f $BIN ] || { echo "== $SET ($V): not built, not packaged"; continue; }
+              if [ "$SET" = daytona93 ]; then APP=Daytona93$SUF; else APP=Daytona$SUF; fi
+              rm -rf Payload && mkdir -p Payload/$APP.app
+              cp $BIN Payload/$APP.app/
+              cp platform/ios9/icons/*.png platform/ios9/splash/* Payload/$APP.app/
+              cp platform/ios9/fonts/font_atlas.raw Payload/$APP.app/
+              python3 platform/ios9/make_plist.py "$SET" "Payload/$APP.app/Info.plist" $ARG
+              cp -r Payload/$APP.app deb/Applications/
+              cp roms/$SET.zip Payload/$APP.app/$SET.zip
+              zip -qr -X Daytona-$SET$SFX-ios9.ipa Payload
+            done
+            [ -f roms/$SET.zip ] && cp roms/$SET.zip deb/var/mobile/daytona/$SET.zip
+          done
+          if ls platform/ios9/defaults/* >/dev/null 2>&1; then cp platform/ios9/defaults/* deb/var/mobile/daytona/defaults/; fi
+          cat > deb/DEBIAN/control <<'EOF'
+          Package: com.sega.daytonausa
+          Name: Daytona USA
+          Version: 1.1
+          Architecture: iphoneos-arm
+          Description: Daytona USA native recompilation for iOS 9 (armv7), ROM included
+          Maintainer: local
+          Section: Games
+          EOF
+          cat > deb/DEBIAN/postinst <<'EOF'
+          #!/bin/sh
+          for b in /Applications/Daytona*.app/daytona*; do
+            [ -f "$b" ] && [ -x "$b" ] || continue
+            if command -v ldid >/dev/null 2>&1; then ldid -S "$b"; fi
+            chmod 755 "$b"
+          done
+          # default settings (for example a single cabinet) are only copied if the player has no saves yet
+          for f in /var/mobile/daytona/defaults/*; do
+            [ -f "$f" ] || continue
+            n=$(basename "$f")
+            [ -e "/var/mobile/daytona/$n" ] || cp "$f" "/var/mobile/daytona/$n"
+          done
+          chown -R mobile:mobile /var/mobile/daytona 2>/dev/null
+          chmod 755 /var/mobile/daytona
+          uicache >/dev/null 2>&1
+          exit 0
+          EOF
+          printf '#!/bin/sh\nuicache >/dev/null 2>&1\nexit 0\n' > deb/DEBIAN/postrm
+          chmod 755 deb/DEBIAN/postinst deb/DEBIAN/postrm
+          dpkg-deb -Zgzip --root-owner-group -b deb com.sega.daytonausa_1.1_iphoneos-arm.deb
+          ls -la *.ipa *.deb
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daytona-ios9
+          path: |
+            *.ipa
+            *.deb
+            build-ios9-*.log

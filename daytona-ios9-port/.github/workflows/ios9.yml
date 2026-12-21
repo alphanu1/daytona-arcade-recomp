@@ -1,0 +1,98 @@
+name: iOS 9 armv7 (iPad 2) build
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      IOS_SDK: ${{ github.workspace }}/iPhoneOS9.3.sdk
+      PREFIX: ${{ github.workspace }}/deps
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+
+      - name: Check inputs
+        run: |
+          test -f roms/daytona.zip || { echo "Missing roms/daytona.zip"; exit 1; }
+          test -f sdk/iPhoneOS9.3.sdk.zip || { echo "Missing sdk/iPhoneOS9.3.sdk.zip"; exit 1; }
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake ninja-build python3 git zip unzip curl ldid \
+            libssl-dev libxml2-dev uuid-dev zlib1g-dev pkg-config autoconf automake libtool llvm-dev
+          clang --version
+
+      - name: Unpack SDK
+        run: |
+          unzip -q sdk/iPhoneOS9.3.sdk.zip -d "$GITHUB_WORKSPACE"
+          ls "$IOS_SDK/usr/include" | head -3
+
+      - name: Build cctools-port (ld64 for armv7)
+        run: |
+          git clone --depth 1 https://github.com/tpoechtrager/cctools-port.git
+          cd cctools-port/cctools
+          ./configure --target=arm-apple-darwin11 --prefix=/usr/local
+          make -j$(nproc)
+          sudo make install
+          ls /usr/local/bin | grep arm-apple-darwin11 | head
+
+      - name: Build libc++ / libc++abi (static, armv7 iOS 9)
+        run: |
+          git clone --depth 1 --branch llvmorg-18.1.8 https://github.com/llvm/llvm-project.git
+          cmake -S llvm-project/runtimes -B build-libcxx -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/libcxx \
+            -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" \
+            -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
+            -DLIBCXX_ENABLE_FILESYSTEM=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+            -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
+            -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF
+          cmake --build build-libcxx -j$(nproc)
+          cmake --install build-libcxx
+
+      - name: Build SDL2 (static, iOS)
+        run: |
+          curl -L -o sdl2.tgz https://github.com/libsdl-org/SDL/releases/download/release-2.0.14/SDL2-2.0.14.tar.gz
+          tar xf sdl2.tgz
+          cmake -S SDL2-2.0.14 -B build-sdl -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX/sdl2 \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF
+          cmake --build build-sdl -j$(nproc)
+          cmake --install build-sdl
+
+      # Host build: fetches deps and recompiles the game from roms/daytona.zip
+      - name: Host setup + recompile
+        run: ./setup.sh
+
+      - name: Find generated code
+        run: |
+          F=$(find . -path '*/daytona/gen_table.cpp' -not -path './build-ios9/*' | head -1)
+          test -n "$F" || { echo "no generated daytona/gen_table.cpp found"; exit 1; }
+          echo "GEN_ROOT=$(cd $(dirname $F)/.. && pwd)" >> $GITHUB_ENV
+
+      - name: Cross-compile for iOS 9 armv7
+        run: |
+          cmake -S platform/ios9 -B build-ios9 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=daytona \
+            -DDAYTONA_GEN_ROOT=$GEN_ROOT \
+            -DDAYTONA_SDL2_PREFIX=$PREFIX/sdl2 -DDAYTONA_LIBCXX_PREFIX=$PREFIX/libcxx
+          cmake --build build-ios9 -j$(nproc) 2>&1 | tee build-ios9.log
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload/Daytona.app
+          cp build-ios9/daytona Payload/Daytona.app/
+          cp platform/ios9/Info.plist Payload/Daytona.app/
+          ldid -S Payload/Daytona.app/daytona
+          zip -qr Daytona-ios9.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daytona-ios9
+          path: |
+            Daytona-ios9.ipa
+            build-ios9.log
