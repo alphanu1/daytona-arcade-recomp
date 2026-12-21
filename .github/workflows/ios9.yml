@@ -19,7 +19,19 @@ jobs:
 
       - name: Check inputs
         run: |
-          { test -f roms/daytona.zip || test -f roms/daytona93.zip; } || { echo "Need roms/daytona.zip and/or roms/daytona93.zip"; exit 1; }
+          # A ROM zip that is not the right MAME set would stop the whole setup: set it aside instead.
+          check_set() { # name, then the four program ROM files that must be inside
+            local n=$1; shift
+            [ -f roms/$n.zip ] || return 0
+            local list; list=$(unzip -Z1 roms/$n.zip 2>/dev/null | sed 's#.*/##')
+            for f in "$@"; do
+              echo "$list" | grep -qx "$f" || { echo "== roms/$n.zip is not a valid '$n' set (missing $f): ignored"; mv roms/$n.zip roms/$n.zip.rejected; return 0; }
+            done
+            echo "== roms/$n.zip looks right"
+          }
+          check_set daytona93 epr-16530a.12 epr-16531a.13 epr-16534a.6 epr-16535a.7
+          check_set daytona epr-16722a.12 epr-16723a.13 epr-16724a.6 epr-16725a.7
+          { test -f roms/daytona.zip || test -f roms/daytona93.zip; } || { echo "No valid ROM set in roms/ (daytona.zip = Revision A, daytona93.zip = Deluxe '93)"; exit 1; }
           test -f sdk/iPhoneOS9.3.sdk.zip || { echo "Missing sdk/iPhoneOS9.3.sdk.zip"; exit 1; }
 
       - name: Install tools
@@ -143,32 +155,39 @@ jobs:
             if [ -f $HOST/gen_vita/$SET/gen_table.cpp ]; then GEN=$PWD/$HOST/gen_vita; echo "== $SET: using FAST game code"
             elif [ -f $HOST/gen/$SET/gen_table.cpp ]; then GEN=$PWD/$HOST/gen; echo "== $SET: using the default game code"
             else echo "== $SET: generated code not found under $HOST/"; continue; fi
-            cmake -S platform/ios9 -B build-ios9-$SET -G Ninja \
-              -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
-              -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=$SET -DDAYTONA_GEN_ROOT=$GEN \
-              -DDAYTONA_SDL2_PREFIX=$PREFIX/sdl2 -DDAYTONA_LIBCXX_PREFIX=$PREFIX/libcxx
-            cmake --build build-ios9-$SET -j$(nproc) -- -k 0 > build-ios9-$SET.log 2>&1 || {
-              echo "=== GAME BUILD ERRORS ($SET) ==="; bash platform/ios9/errsum.sh build-ios9-$SET.log 90
-              echo '=== LAST 40 LINES OF LOG ==='; tail -n 40 build-ios9-$SET.log | cut -c1-250; }
+            for V in cpu gpu; do
+              if [ $V = gpu ]; then GPU=ON; DIR=build-ios9-$SET-gpu; else GPU=OFF; DIR=build-ios9-$SET; fi
+              echo "== $SET ($V): configuring"
+              cmake -S platform/ios9 -B $DIR -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE=$PWD/platform/ios9/ios9-armv7.toolchain.cmake \
+                -DCMAKE_BUILD_TYPE=Release -DDAYTONA_ROMSET=$SET -DDAYTONA_GEN_ROOT=$GEN -DDAYTONA_GPU=$GPU \
+                -DDAYTONA_SDL2_PREFIX=$PREFIX/sdl2 -DDAYTONA_LIBCXX_PREFIX=$PREFIX/libcxx
+              cmake --build $DIR -j$(nproc) -- -k 0 > $DIR.log 2>&1 || {
+                echo "=== BUILD ERRORS ($SET $V) ==="; bash platform/ios9/errsum.sh $DIR.log 90
+                echo '=== LAST 40 LINES OF LOG ==='; tail -n 40 $DIR.log | cut -c1-250; }
+            done
           done
-          ls -la build-ios9-*/daytona* 2>/dev/null | grep -v '\.cmake\|CMake' || true
+          ls -la build-ios9-*/daytona* 2>/dev/null | grep -v 'cmake\|CMake' || true
           if [ ! -f build-ios9-daytona/daytona ] && [ ! -f build-ios9-daytona93/daytona93 ]; then echo "nothing was built"; exit 1; fi
 
       - name: Package IPA and DEB
         run: |
           mkdir -p deb/Applications deb/var/mobile/daytona/defaults deb/DEBIAN
           for SET in daytona daytona93; do
-            BIN=build-ios9-$SET/$SET
-            [ -f $BIN ] || { echo "== $SET: not built, not packaged"; continue; }
-            if [ "$SET" = daytona93 ]; then APP=Daytona93; else APP=Daytona; fi
-            rm -rf Payload && mkdir -p Payload/$APP.app
-            cp $BIN Payload/$APP.app/
-            cp platform/ios9/icons/*.png platform/ios9/splash/* Payload/$APP.app/
-            python3 platform/ios9/make_plist.py "$SET" "Payload/$APP.app/Info.plist"
-            cp -r Payload/$APP.app deb/Applications/
-            cp roms/$SET.zip deb/var/mobile/daytona/$SET.zip
-            cp roms/$SET.zip Payload/$APP.app/$SET.zip
-            zip -qr -X Daytona-$SET-ios9.ipa Payload
+            for V in cpu gpu; do
+              if [ $V = gpu ]; then BIN=build-ios9-$SET-gpu/${SET}gpu; SUF=GPU; SFX=-gpu; ARG=gpu; else BIN=build-ios9-$SET/$SET; SUF=""; SFX=""; ARG=cpu; fi
+              [ -f $BIN ] || { echo "== $SET ($V): not built, not packaged"; continue; }
+              if [ "$SET" = daytona93 ]; then APP=Daytona93$SUF; else APP=Daytona$SUF; fi
+              rm -rf Payload && mkdir -p Payload/$APP.app
+              cp $BIN Payload/$APP.app/
+              cp platform/ios9/icons/*.png platform/ios9/splash/* Payload/$APP.app/
+              cp platform/ios9/fonts/font_atlas.raw Payload/$APP.app/
+              python3 platform/ios9/make_plist.py "$SET" "Payload/$APP.app/Info.plist" $ARG
+              cp -r Payload/$APP.app deb/Applications/
+              cp roms/$SET.zip Payload/$APP.app/$SET.zip
+              zip -qr -X Daytona-$SET$SFX-ios9.ipa Payload
+            done
+            [ -f roms/$SET.zip ] && cp roms/$SET.zip deb/var/mobile/daytona/$SET.zip
           done
           if ls platform/ios9/defaults/* >/dev/null 2>&1; then cp platform/ios9/defaults/* deb/var/mobile/daytona/defaults/; fi
           cat > deb/DEBIAN/control <<'EOF'
@@ -182,8 +201,8 @@ jobs:
           EOF
           cat > deb/DEBIAN/postinst <<'EOF'
           #!/bin/sh
-          for b in /Applications/Daytona.app/daytona /Applications/Daytona93.app/daytona93; do
-            [ -f "$b" ] || continue
+          for b in /Applications/Daytona*.app/daytona*; do
+            [ -f "$b" ] && [ -x "$b" ] || continue
             if command -v ldid >/dev/null 2>&1; then ldid -S "$b"; fi
             chmod 755 "$b"
           done

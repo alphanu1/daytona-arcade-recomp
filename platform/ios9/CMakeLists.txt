@@ -62,7 +62,18 @@ file(GLOB GEN CONFIGURE_DEPENDS "${DAYTONA_GEN_ROOT}/${DAYTONA_ROMSET}/*.cpp")
 list(APPEND GEN "${DAYTONA_GEN_ROOT}/${DAYTONA_ROMSET}_tgp/tgp_gen.cpp" "${DAYTONA_GEN_ROOT}/${DAYTONA_ROMSET}_snd/snd_gen.cpp")
 set_source_files_properties(${GEN} PROPERTIES COMPILE_OPTIONS "-Wno-unused-label;-O2")
 
-add_executable(daytona main.cpp ios_main.c fstream_inst.cpp ${GEN})
+option(DAYTONA_GPU "Build the GPU (OpenGL ES 2.0) variant instead of the CPU-rendered one" OFF)
+set(GPU_SRC "")
+set(DAYTONA_VARIANT_SUFFIX "")
+if(DAYTONA_GPU)
+    set(GPU_SRC gpu_gl.cpp)
+    set(DAYTONA_VARIANT_SUFFIX "gpu")
+endif()
+add_executable(daytona main.cpp ios_main.c fstream_inst.cpp ${ROOT}/src/app/link_socket.cpp ${GPU_SRC} ${GEN})
+if(DAYTONA_GPU)
+    target_compile_definitions(daytona PRIVATE DAYTONA_GPU=1 DAYTONA_GL_GPU_TIMING=0 DAYTONA_VITA_DIAGNOSTICS=0
+        DAYTONA_GL_VGL_DRAW_SPEEDHACK=0)
+endif()
 target_include_directories(daytona PRIVATE ${VITA} ${DAYTONA_SDL2_PREFIX}/include/SDL2)
 if(DAYTONA_ROMSET STREQUAL "daytona")
     set(DAYTONA_SAVE_PREFIX "")
@@ -73,7 +84,7 @@ else()
 endif()
 target_compile_definitions(daytona PRIVATE DAYTONA_ROM_NAME="${DAYTONA_ROMSET}.zip"
     "DAYTONA_SAVE_PREFIX=\"${DAYTONA_SAVE_PREFIX}\"" "DAYTONA_TITLE=\"${DAYTONA_TITLE}\"")
-set_target_properties(daytona PROPERTIES OUTPUT_NAME ${DAYTONA_ROMSET})
+set_target_properties(daytona PROPERTIES OUTPUT_NAME ${DAYTONA_ROMSET}${DAYTONA_VARIANT_SUFFIX})
 target_link_libraries(daytona PRIVATE rt ${DAYTONA_SDL2_PREFIX}/lib/libSDL2.a ${CXXLIBS}
     "-framework UIKit" "-framework Foundation" "-framework OpenGLES" "-framework QuartzCore"
     "-framework CoreGraphics" "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreMotion"
