@@ -85,12 +85,13 @@ Known limits:
   The recipe builds its own `m2import_silent`, `m2recomp` and `m2segment`
   from it, with `-DM2_DREAMCAST_NATIVE=ON` (see "Host side").
 - **KallistiOS** with its SH-4 toolchain at `/opt/toolchains/dc` (`sh-elf`,
-  `kos-cc`, `pvrtex`). The port is built and measured with KOS
-  `368a2eb9`.
+  `kos-cc`, `kos-cmake`, `pvrtex`). The port was built and measured with KOS
+  `368a2eb9`; the build of 22 December 2026 used KOS `5b404a5c` with
+  `sh-elf-gcc` 16.2.0.
 - **enDjinn**, the frontend framework: `platform/dreamcast-native/scripts/fetch_endjinn.sh` (pinned,
   into `extern/endjinn`). `ENDJINN_ROOT` overrides it.
-- **SH4ZAM**: `platform/dreamcast-native/scripts/fetch_sh4zam.sh` (pinned v0.10.0, built into
-  `extern/sh4zam/lib`).
+- **SH4ZAM**: `platform/dreamcast-native/scripts/fetch_sh4zam.sh` (pinned master `1565dfd`,
+  v0.11.0-40, built into `extern/sh4zam/lib` with KOS's `kos-cmake`).
 - **AICAflow and AICAforge**: `platform/dreamcast-native/scripts/fetch_aicaflow.sh` (pinned, into
   `extern/aicaflow`).
 - **Your ROM set**: MAME's `daytona93` (`.zip` or `.7z`). The sound ROMs are
@@ -98,42 +99,74 @@ Known limits:
 - **The soundtrack**: vgmrips' [Daytona USA (Sega Model 2)](https://vgmrips.net/packs/pack/daytona-usa-sega-model-2)
   pack. Download it in a browser, because the site has a bot check. Only the
   archive with the sha256 recorded in `recipes/build_music.sh` is accepted.
-- `python3` with numpy and Pillow; zlib headers; `unzip`; `zsh`.
+- `python3` with numpy and Pillow; zlib headers; `unzip`; `zsh`. The recorded
+  hashes are of Python 3.13.5 with numpy 2.4.2 and Pillow 12.2.0 (see "Known
+  issues of the build" below for numpy 2.5).
 
 Versions, licences and pins: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Build from scratch
 
-From the repository root:
+From the repository root, with KOS installed and the ROM set at
+`roms/daytona93.zip`:
 
 ```sh
-./setup.sh                       # host build of this repository
-platform/dreamcast-native/scripts/fetch_endjinn.sh
-platform/dreamcast-native/scripts/fetch_sh4zam.sh
-platform/dreamcast-native/scripts/fetch_aicaflow.sh
+python3 scripts/setup.py --no-build   # extern/: SoftFloat, SDL 3, ymfm, LZMA SDK, Dear ImGui
+                                      # (./setup.sh also installs packages and builds the PC game)
+sh platform/dreamcast-native/scripts/fetch_endjinn.sh    # enDjinn 92535e3 -> extern/endjinn
+sh platform/dreamcast-native/scripts/fetch_sh4zam.sh     # SH4ZAM 1565dfd -> extern/sh4zam (sources KOS's environ.sh)
+sh platform/dreamcast-native/scripts/fetch_aicaflow.sh   # AICAflow c88e445, AICAforge b644895 -> extern/aicaflow
 zsh platform/dreamcast-native/recipes/build_assets.sh roms/daytona93.zip build/my-assets \
     --music ~/Downloads/Daytona_USA_\(Sega_Model_2\).zip --elf
 ```
 
 `build_assets.sh` rebuilds everything from the ROM set and the music pack. That
 covers the asset sets, the generated headers, the soundtrack, the effects, the
-scripted benchmark races with their expected checkpoint rows, and, with `--elf`,
-the ELFs. It compares every output with `recipes/expected.sha256`. It takes
-about 10 minutes on an M-series Mac. The recommended asset set is
-`build/my-assets/assets-ssfar4f`.
+render-only world spans and far direct files, the scripted benchmark races with
+their expected checkpoint rows, and, with `--elf`, the ELFs. It compares every
+output with `recipes/expected.sha256` and should end with "0 different". A full
+run from a fresh clone took 66 minutes on an M-series Mac (22 December 2026:
+"2743 identical, 0 different"). The recommended asset set is
+`build/my-assets/assets-ssfar4f`; the ELFs are in `build/my-assets/elf/`:
+`elf/play` is the game (attract, splashes, every course), `elf/stats` the
+scripted Beginner race with checkpoints (259 rows). `--music-from-rom` makes
+the music from the ROM set instead of the pack.
 [recipes/README.md](recipes/README.md) documents each step, its options and its
 outputs.
 
-Other ELF variants are built against the recipe's outputs:
+Other ELF variants are built against the recipe's outputs. The game build as
+tested on the console:
 
 ```sh
 source extern/endjinn/environ.sh
-make -C platform/dreamcast-native $(grep -v '^#' build/my-assets/make-vars.txt) -j8          # all
+make -C platform/dreamcast-native $(grep -v '^#' build/my-assets/make-vars.txt) \
+  NATIVE_RESIDENT_CAR=1 NATIVE_FRAME_PROFILE=1 NATIVE_HANDOPT=1 RACE_TICK_LIMIT=0 AUTO_START=attract \
+  NATIVE_WORLD_SPANS=1 NATIVE_FAR_DIRECT=1 NATIVE_WORLD_STREAM_POOL=131072 NATIVE_TA_KIB=768 \
+  NATIVE_FAR_DIRECT_TA=16384 NATIVE_FAR_DIRECT_FRAME=0u,12000u,0u \
+  ENJ_BUILDDIR=$PWD/build/play/obj ENJ_BINDIR=$PWD/build/play/bin -j8
 make -C platform/dreamcast-native $(grep -v '^#' build/my-assets/make-vars.txt) -j8 check    # + host and ELF checks
 ```
 
-The build options are documented in `local.cfg.mk`. The defaults are the
-recommended build. The ELF's name carries every option that is on.
+`NATIVE_ATTRACT_LOOPS=1 NATIVE_SPLASH=1` on top makes a play build that ends by
+itself after one attract loop, with the splashes (for unattended runs; the
+splashes are off by default in such a build). The build options are documented in
+`local.cfg.mk`; the ELF's name carries every option that is on. The debug menu
+opens in the race, the attract and the V.R. demo with L+R+Down+X+Y.
+
+### Known issues of the build
+
+- numpy: `recipes/expected.sha256` holds numpy 2.4's bytes. With numpy 2.5
+  (for example Homebrew's Python 3.15), `prepare_world_objects.py` rounds the
+  last bit of some world objects differently, so `world.dnm`,
+  `course1-world.dnm` and the three `.dws` files differ. The recipe prints a
+  note when `python3`'s numpy is not 2.4; put a Python 3.13 with numpy 2.4.2
+  first on `PATH`.
+- After a soft reset, KOS stops on a maple assert at enDjinn's
+  `code/enj_state.c:341` at shutdown. Not fixed yet.
+- `make check` has known failures that are not new: the hot layout check
+  (a few entries just over their room, also on upstream main), the
+  `practice_scenery` fingerprint, `test_practice_assets_reload` and
+  `test_heap_budget`'s small pack case.
 
 ## Host side
 
