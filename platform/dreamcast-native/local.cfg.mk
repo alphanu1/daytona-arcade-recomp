@@ -1065,8 +1065,8 @@ ENJ_DEFAULT_OPTLEVEL := 3
 ENJ_CFLAGS += $(KOS_CFLAGS) -fno-fast-math -ffp-contract=off -include $(abspath include/finite.h)
 ENJ_CFLAGS += -I$(KOS_PORTS)/include/zlib
 # NATIVE_SH4ZAM_ROOT: the SH4ZAM checkout (its include/, and lib/libsh4zam.a built from it) used instead of the one
-#   installed in KOS's addons. Default: extern/sh4zam at the pinned release (v0.10.0, 70dbb17; platform/dreamcast-native/scripts/fetch_sh4zam.sh), since KOS's copy
-#   is shared and can move. SHZ_SH4_DOT_FIPR: v0.10.0 computes shz_dot6f/shz_dot8f (and the squared magnitudes) with
+#   installed in KOS's addons. Default: extern/sh4zam at the pinned commit (master 1565dfd, v0.11.0-40; platform/dreamcast-native/scripts/fetch_sh4zam.sh), since KOS's copy
+#   is shared and can move. SHZ_SH4_DOT_FIPR: since v0.10.0 it computes shz_dot6f/shz_dot8f (and the squared magnitudes) with
 #   scalar FPU code unless it is defined; the renderer's bounds (geometry.c) and face classes (model_submission.h)
 #   mirror the FIPR form in their own asm, so the FIPR form stays. NATIVE_SH4ZAM_ROOT= (empty) links KOS's copy.
 NATIVE_SH4ZAM_ROOT ?= $(abspath ../../extern/sh4zam)
@@ -1078,6 +1078,14 @@ ENJ_CFLAGS += -I$(abspath $(NATIVE_SH4ZAM_ROOT))/include -DSHZ_SH4_DOT_FIPR
 ENJ_LDLIBS += $(abspath $(NATIVE_SH4ZAM_ROOT))/lib/libsh4zam.a -lz
 else
 ENJ_LDLIBS += -lsh4zam -lz
+endif
+# NATIVE_SHZ_FPSCR_ASSERT=1: SH4ZAM's FPSCR.PR/SZ asserts on entry of its inline SH4 routines stay in (include/nm_mem.h
+#   takes them out otherwise): a check build, 30 KiB more .text, not for timing.
+ifeq ($(NATIVE_SHZ_FPSCR_ASSERT),1)
+ENJ_BASENAME := $(ENJ_BASENAME)-shzfpscr
+ENJ_CFLAGS += -DNM_SHZ_FPSCR_ASSERT
+else ifneq ($(filter-out 0,$(NATIVE_SHZ_FPSCR_ASSERT)),)
+$(error NATIVE_SHZ_FPSCR_ASSERT must be 0 or 1)
 endif
 # Sound: AICAflow (include/audio/sound.h). platform/dreamcast-native/scripts/fetch_aicaflow.sh puts it into extern/aicaflow (AICAFLOW_ROOT selects
 #   another checkout); the Makefile builds its SH4 library there, code/audio/sound.c embeds its ARM7 firmware, and KOS's
@@ -1128,6 +1136,34 @@ ENJ_AICAFLOW_DIR :=
 endif
 ifneq ($(NATIVE_SPLASH),$(NATIVE_SPLASH_DEFAULT))
 ENJ_BASENAME := $(ENJ_BASENAME)-$(if $(filter 0,$(NATIVE_SPLASH)),no)splash
+endif
+# NATIVE_SH4ZAM_SPLASH=1: a third splash after AICAflow's, SH4ZAM's logo as a cloud of points that gathers from a
+#   turning cloud and plays with the pad (include/sh4zam_splash.h), the load still running behind it. AICAflow's
+#   splash then plays its own length and SH4ZAM's, the last, holds for the load. Default: NATIVE_SPLASH's value; only with
+#   NATIVE_SPLASH=1. NATIVE_SH4ZAM_SPLASH_STEP=2|3|4: a point stands for SxS pixels of the 384x256 art (2x2 in its
+#   small "POWERED BY SH4ZAM" line), 15240, 7212 or 4397 points (include/sh4zam_logo.h, tools/sh4zam_logo.py). Each
+#   takes about 108 bytes of the TA's vertex buffer (a textured sprite): default 3 with NATIVE_TA_KIB=1024 or more, 4
+#   below (so 4 in the game's 768); 2 needs 2048.
+#   ELF suffix where a value is not its default: -shzsplash, -noshzsplash, -shzstepN.
+NATIVE_SH4ZAM_SPLASH ?= $(NATIVE_SPLASH)
+NATIVE_SH4ZAM_SPLASH_STEP_DEFAULT := $(if $(shell test $(or $(NATIVE_TA_KIB),512) -ge 1024 && echo y),3,4)
+NATIVE_SH4ZAM_SPLASH_STEP ?= $(NATIVE_SH4ZAM_SPLASH_STEP_DEFAULT)
+ifeq ($(NATIVE_SH4ZAM_SPLASH),1)
+ifneq ($(NATIVE_SPLASH),1)
+$(error NATIVE_SH4ZAM_SPLASH=1 needs NATIVE_SPLASH=1: it plays after AICAflow's splash)
+endif
+ifeq ($(filter 2 3 4,$(NATIVE_SH4ZAM_SPLASH_STEP)),)
+$(error NATIVE_SH4ZAM_SPLASH_STEP must be 2, 3 or 4)
+endif
+ENJ_CFLAGS += -DNM_SH4ZAM_SPLASH -DNM_SHZ_SPLASH_STEP=$(NATIVE_SH4ZAM_SPLASH_STEP)
+ifneq ($(NATIVE_SH4ZAM_SPLASH_STEP),$(NATIVE_SH4ZAM_SPLASH_STEP_DEFAULT))
+ENJ_BASENAME := $(ENJ_BASENAME)-shzstep$(NATIVE_SH4ZAM_SPLASH_STEP)
+endif
+else ifneq ($(NATIVE_SH4ZAM_SPLASH),0)
+$(error NATIVE_SH4ZAM_SPLASH must be 0 or 1)
+endif
+ifneq ($(NATIVE_SH4ZAM_SPLASH),$(NATIVE_SPLASH))
+ENJ_BASENAME := $(ENJ_BASENAME)-$(if $(filter 0,$(NATIVE_SH4ZAM_SPLASH)),no)shzsplash
 endif
 ifeq ($(ENJ_AICAFLOW_DIR),)
 ENJ_LDLIBS += $(AICAFLOW_LIB)

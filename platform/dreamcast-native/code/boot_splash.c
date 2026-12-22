@@ -1,5 +1,5 @@
-/* The splashes at power-on, enDjinn's then AICAflow's: see include/boot_splash.h. Outside the LTO unit (Makefile);
- * nothing of it is compiled without NATIVE_SPLASH=1. */
+/* The splashes at power-on, enDjinn's, AICAflow's, then (NATIVE_SH4ZAM_SPLASH=1) SH4ZAM's: see include/boot_splash.h.
+ * Outside the LTO unit (Makefile); nothing of it is compiled without NATIVE_SPLASH=1. */
 #ifdef NM_SPLASH
 #include "boot_splash.h"
 #include "audio/sound.h"
@@ -7,6 +7,9 @@
 #include <enDjinn/enj_enDjinn.h>
 #include <enDjinn/enj_splash.h>
 #include <enDjinn/enj_splash_aicaflow.h>
+#ifdef NM_SH4ZAM_SPLASH
+#include "sh4zam_splash.h"
+#endif
 #include <arch/timer.h>
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
@@ -97,10 +100,26 @@ int nm_boot_splash(nm_loader_job_t load, const char *asset_root) {
     const int started = nm_loader_start(timed_job, NULL, "boot");
     afx_splash_options_t options = AFX_SPLASH_DEFAULTS;
     options.sound = nm_sound_start() != 0; /* AICAflow did not start: the pictures alone */
+#ifdef NM_SH4ZAM_SPLASH
+    options.ready = NULL; /* AICAflow's plays its own length; SH4ZAM's, the last, holds for the load */
+#else
     options.ready = load_done;
+#endif
+#ifdef NM_DIAG_NO_SKY
+    const uint32_t game_background = 0x4f80bfu; /* about code/main.c's, for the SH4ZAM splash's fade */
+#else
+    const enj_color_t game_colour = enj_state_get()->video.bg_color; /* as enj_state_startup set it */
+    const uint32_t game_background = (uint32_t)game_colour.r << 16 | (uint32_t)game_colour.g << 8 | game_colour.b;
+#endif
     const int enj_sound = enj_splash_play(options.sound);
     const uint64_t between = timer_us_gettime64();
     const int sound = afx_splash_run(&options);
+#ifdef NM_SH4ZAM_SPLASH
+    /* On AICAflow's background, faded out to the game's. */
+    const uint64_t shz_us = nm_sh4zam_splash_run(load_done, NULL, options.background, game_background);
+#else
+    const uint64_t shz_us = 0;
+#endif
     /* The splash returns only once the job is done; this is the job's result (and its rest, should that change). */
     const int loaded = started ? nm_loader_finish() : timed_job(NULL);
     const uint64_t end = timer_us_gettime64();
@@ -111,8 +130,7 @@ int nm_boot_splash(nm_loader_job_t load, const char *asset_root) {
 #ifdef NM_DIAG_NO_SKY
     pvr_set_bg_color(0.31f, 0.50f, 0.75f); /* as code/main.c */
 #else
-    const enj_color_t background = enj_state_get()->video.bg_color; /* as enj_state_startup set it */
-    pvr_set_bg_color(background.r / 255.0f, background.g / 255.0f, background.b / 255.0f);
+    set_bg(game_background);
 #endif
     /* One empty frame in the game's background colour: a skipped splash leaves its last, nearly faded frame on
      * the screen, and the game's sound loads before the first scene draws. */
@@ -124,9 +142,10 @@ int nm_boot_splash(nm_loader_job_t load, const char *asset_root) {
 
     /* The splash has freed its bank, flow and DSP program: the game's sound from here. */
     (void)nm_sound_init(asset_root);
-    printf("Native splash: %lu ms (enDjinn's %lu, AICAflow's %lu)%s; the load done at %lu ms; the game's sound started "
-           "%lu ms after it\n", (unsigned long)((end - begin) / 1000u), (unsigned long)((between - begin) / 1000u),
-           (unsigned long)((end - between) / 1000u), !options.sound ? ", silent (AICAflow not started)" : "",
+    printf("Native splash: %lu ms (enDjinn's %lu, AICAflow's %lu, SH4ZAM's %lu)%s; the load done at %lu ms; the game's "
+           "sound started %lu ms after it\n", (unsigned long)((end - begin) / 1000u),
+           (unsigned long)((between - begin) / 1000u), (unsigned long)((end - between - shz_us) / 1000u),
+           (unsigned long)(shz_us / 1000u), !options.sound ? ", silent (AICAflow not started)" : "",
            (unsigned long)(job_end_us > begin ? (job_end_us - begin) / 1000u : 0u),
            (unsigned long)((timer_us_gettime64() - end) / 1000u));
     if (enj_sound && options.sound) printf("Native splash: enDjinn's splash was refused its sound (%d)\n", enj_sound);

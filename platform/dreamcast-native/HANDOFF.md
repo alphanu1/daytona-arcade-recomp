@@ -2971,3 +2971,52 @@ gameplay field moved: nm_race_scene_t has `accel` at its end, for the hint only.
   every asset from `/cd/`, the loader's reads outside its slices and the music's worker under slower reads (about 3.3
   times dcload). Without NATIVE_DISC the ELF is byte for byte the recipe's. Not proven: a GD-ROM's seeks, the build
   without the console (dbgio null), IP.BIN and 1ST_READ: a burned CD-R or an ODE.
+
+## SH4ZAM's boot splash (22 December 2026, branch shz-splash)
+
+A third boot splash, after AICAflow's and last before the game (code/sh4zam_splash.c, NATIVE_SH4ZAM_SPLASH,
+default as NATIVE_SPLASH): a cloud of points gathers into the 384x256 "GAINZ / POWERED BY SH4ZAM" art and holds it
+exactly as Sonic Adventure's splash draws it. include/sh4zam_logo.h (from tools/sh4zam_logo.py; credit and MIT
+notice there and in THIRD_PARTY.md) carries SA's palette and PRS stream unchanged plus each step's blocks that hold
+art; the splash unpacks them into SA's 512x256 RGB565 texture (256 KiB VRAM, freed at the end) and textures every
+point sprite with its block from the start. The points land at SA's place and size (300x200 about the centre, on
+black); after the ripple, with the view at rest, SA's quad (U 0..192/256, V 0..255/256, bilinear) crossfades in over
+0.3 s (TR list) and holds alone: the sprites' 16-bit UVs are up to a texel off at the art's right and bottom (host:
+landed points vs quad mean 3.2 levels, 9.7 % over 8), the quad is exact. Console HDMI frame of the held logo vs an
+exact render of SA's draw: same rows (151-330), same columns after the capture's 8/9 horizontal scaling; residual
+mean 9.2 levels (p50 6), the capture's resampling and 4:2:2 chroma (two held frames differ by 2.5 on their own).
+The cloud: 40 % of the points in 24 clumps that turn as one, 25 % in 9 streams along tilted arcs, the rest loose
+from the centre out (3 % flung to twice the radius), each loose one on its own orbit (axis up to 1.2 rad from the
+vertical, leaning upwards so the cloud still turns about Y; speed 0.5-2x, 10 % backwards; ellipses, bobbing);
+height 1.08 times width, mirrored so its band leans up to the left. Orbits from a fixed-seed xorshift into a
+memalign(32) table (48 bytes a point, freed at the end). All math through SH4ZAM; needs SH4ZAM 0.11 (master
+1565dfd), not the v0.10.0 pin. Pad: stick/D-pad left-right turns the view and speeds or reverses every orbit,
+up-down tilts (springs back), L/R scatter in proportion, B/X/Y a burst, START/A skips once the load is done. Silent.
+The ripple is 28 world units high at its start, about 5 % of the camera's distance (532 units at SA's scale), as
+14 was of 277 at the old scale 1.5; its speed (180 art units a second) and wave (0.05 rad a unit) are in art units,
+so it reads on screen as in the c3/m3 clips.
+
+Density: a textured sprite takes ~108 bytes of the TA's vertex buffer (untextured 76). Step 3 (7212 points) took
+760 of 768 KiB and its loose work rose to 14325 us mean, 20997 max (t3), so the default is now step 4 (4397 points)
+below NATIVE_TA_KIB 1024: t4, 289 frames, 0 late, loose work 8814 us mean 13730 max, TA 463 KiB, render 9.3 ms max;
+heap arena, in-use and VRAM free the same before and after. The landed picture's detail comes from the texture, not
+the block size.
+
+Earlier, untextured (7004 / 4212 points): Console, step 3 with orbits (o3, NATIVE_ATTRACT_LOOPS=1, -T 120, ended by itself): splash 4811 ms;
+with the load behind it 168 frames, 0 late, work 11969 us mean 18048 max (all loose); the load done 120 frames,
+0 late, work 6186 mean 7463 max; TA vertex buffer 519 KiB; orbits made in 14.8 ms; heap arena and in-use the same
+before and after the splash (the table goes back to the top chunk; the next load's heap line, 196008 inside and
+2248704 never taken, is the same at step 3 and step 4). Step 4 (o4): loose work 7341 us mean 11933 max, 0 late,
+TA vertex buffer 312 KiB. Splashes 16.8 s in all (the reference boot about 13.2 s). Chaos cloud, mirrored (m3, step 3): 288 frames, 0 late,
+loose work 11833 us mean 18036 max (unchanged from the even ball), TA 519 KiB; c3 with a slow load behind: 1 late
+of 296 (a loader slice, longest gap 30.7 ms), loose 11868 mean 18101 max. Step 4 (c4): loose 7248 mean 11936 max,
+0 late, TA 312 KiB.
+
+Findings: the v3 "freeze" was dctool-run's 900 s timeout: the play ELF (AUTO_START=attract) never ends, it ran 17
+attract demos normally, and when kos-tool was killed the program's next dcload call blocked for good (the still
+picture). Measure with ELFs that end (NATIVE_ATTRACT_LOOPS=1 NATIVE_SPLASH=1) and a short -T. SH4ZAM's SW
+back-end shz_xmtrx_translate is affine only (the SH4 one is a full 4x4), so host previews of a projective XMTRX
+need their own translate. Step 2 (15116 points, ~1.1 MB of TA input) does not fit 768 KiB; a compile-time check
+refuses it. Without the loose phase the frame is bound by the TA input (6.2 ms for 448 KB of sprites).
+Not to re-propose: a header per point (half again the TA input); sound during the splash (the game's sound reads
+files while the load runs); per-frame Fibonacci/hash places (the v3 version: a division and a cube root a point).

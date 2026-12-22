@@ -81,7 +81,10 @@ static inline int nm_pose_compose_reference(const float a[12], const float b[12]
     nm_memcpy(out,m,sizeof(m)); return 1;
 }
 
-static inline int nm_pose_compose(const float a[12], const float b[12], float out[12]) {
+/* Out of line, as the build with SH4ZAM v0.10.0 had it: inlined (1565dfd's inline copies changed GCC's choice) it adds
+ * 2 KiB to the hot-layout entries ahead of sq_fd_prepare, sq_ws_take and sq_ws_box and moves them to other
+ * I-cache lines (console, Beginner: the updater 175 us a frame slower). */
+static __attribute__((noinline,unused)) int nm_pose_compose(const float a[12], const float b[12], float out[12]) {
 #ifdef __DREAMCAST__
     /* DNM and SH4ZAM both use column-major affine 3x4. Local typed copies
      * preserve input/output aliasing and avoid alignment/type-punning claims.

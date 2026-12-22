@@ -89,6 +89,12 @@ $(AICAFLOW_SPLASH_LIB): FORCE_AICAFLOW
 	$(MAKE) -C $(@D)
 $(ENJ_BUILDDIR)/code/boot_splash.o: DEFINES += -fno-lto
 endif
+# NATIVE_SH4ZAM_SPLASH=1 (local.cfg.mk): code/sh4zam_splash.c likewise, and with SH4ZAM's release forms (no asserts)
+# as nm_mem.o (NATIVE_SH4ZAM_SPLASH_DEFINES=-UNDEBUG: with them, to check its calls); the logo's table is its input.
+ifeq ($(NATIVE_SH4ZAM_SPLASH),1)
+$(ENJ_BUILDDIR)/code/sh4zam_splash.o: DEFINES += -fno-lto -DNDEBUG $(NATIVE_SH4ZAM_SPLASH_DEFINES)
+$(ENJ_BUILDDIR)/code/sh4zam_splash.o: include/sh4zam_logo.h
+endif
 endif
 # NATIVE_HOT_ORDER (local.cfg.mk): relink when the ordering file changes.
 ifeq ($(NATIVE_HOT_ORDER),1)

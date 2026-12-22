@@ -13,9 +13,11 @@
  *   both 4-byte aligned     shz_memcpy4 (32 bytes a block);   both 2-byte aligned   shz_memcpy2;
  *   the same misalignment   bytes up to the first common boundary, then one of the above;
  *   the tail (the size modulo the step) and relatively misaligned buffers   shz_memcpy1.
- *   fills: bytes up to an 8-byte boundary, shz_memset8 with the byte repeated in a 64-bit word, the tail in bytes;
+ *   fills: bytes up to an 8-byte boundary, shz_memset8 (one out-of-line copy, code/nm_mem.c nm_set8_) with the byte
+ *   repeated in a 64-bit word, the tail in bytes;
  *   moves: forward (destination below the source, or no overlap) through the copy forms that store after they load
- *   (never the MOVCA.L one); only a backward overlap is the C library's memmove, which SH4ZAM has no form of.
+ *   (never the MOVCA.L one); a backward overlap (rare: a list growing in place) is shz_memmove, which SH4ZAM has
+ *   since 1565dfd (7.4 KiB of its library routines come with it).
  * libgcc's __movmem_i4_even, GCC's form of a large struct assignment, moves 4 bytes a load and a store, 16 bytes in
  * 13 instructions; the C library's memcpy and memset are byte and 4-byte loops.
  * One copy of each dispatcher in the program, out of line: the instruction cache keeps one routine for every call
@@ -40,6 +42,22 @@
 #define NM_MEM_INLINE 16u
 #define NM_ALLOC_ALIGN 32u
 #if defined(__DREAMCAST__) || defined(NM_MEM_SH4ZAM)
+/* SH4ZAM's FPSCR checks (after v0.11.0: nearly every inline SH4 routine asserts FPSCR.PR = 0, and SZ = 0 where it
+ * moves pairs, unless NDEBUG): off here, before any other SH4ZAM header is read (finite.h brings this header first
+ * into every unit), since they are a register read, a branch and an assert call a routine (30 KiB of .text, the
+ * renderer's hot loops among it). Its alignment and size asserts stay as they were. The two macros are SH4ZAM's
+ * private ones (no public switch but NDEBUG, which would also take the project's own asserts); should they be
+ * renamed the checks come back, which the layout check shows. NATIVE_SHZ_FPSCR_ASSERT=1 (local.cfg.mk) keeps them:
+ * the check build. */
+#if !defined(NM_SHZ_FPSCR_ASSERT) && defined(__has_include)
+#if __has_include(<sh4zam/inline/sh4/shz_cdefs_sh4.inl.h>)
+#include <sh4zam/inline/sh4/shz_cdefs_sh4.inl.h>
+#undef SHZ_ASSERT_FPSCR_SZ_
+#undef SHZ_ASSERT_FPSCR_PR_
+#define SHZ_ASSERT_FPSCR_SZ_(v) ((void)0)
+#define SHZ_ASSERT_FPSCR_PR_(v) ((void)0)
+#endif
+#endif
 #include <sh4zam/shz_mem.h>
 #include <malloc.h>
 static inline __attribute__((unused,malloc)) void *nm_alloc(size_t bytes) { return memalign(NM_ALLOC_ALIGN,bytes ? bytes : 1u); }
