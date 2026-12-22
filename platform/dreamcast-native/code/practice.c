@@ -59,6 +59,13 @@ _Static_assert(NM_RACE_START_COURSES>>NM_COURSE&1u,
 #include "attract.h"
 #include "vr_demo.h"
 #include "scene_loader.h"
+#ifdef NM_SPLASH
+#include "boot_splash.h"
+#include "audio/sfx.h"
+#if defined(DAYTONA_AUTOSTART) && DAYTONA_AUTOSTART != 2
+#error "NATIVE_SPLASH=1 loads the attract's first scene behind the splash: not with AUTO_START into a race"
+#endif
+#endif
 #include "render/materials/palette_ram.h"
 #include "visibility.h"
 #include "pose.h"
@@ -316,7 +323,6 @@ static int practice_reset_session(const nm_player_t *previous) {
     practice.race_commands=0;
     practice.race_command_hash=UINT32_C(2166136261);
     nm_race_sound_hook_reset(0);
-    nm_race_sound_hook_course(practice.road.awards); /* the announcer's prefetch: the lap awards */
     practice.start_pending=0;practice.start_edges=0;practice.shift_pending=0;
     nm_props_start_edges(&practice.start_edges); /* the START edges Expert's actors see (props_scene.c) */
     for(unsigned i=0;i<practice.race.count;++i) {
@@ -2235,6 +2241,21 @@ fail:
 #else
 static int practice_demo_start(void) { return 0; }
 #endif
+#ifdef NM_SPLASH
+/* make NATIVE_SPLASH=1 (include/boot_splash.h): what loads behind the splash, as the scene loader's job: the boot's
+ * loads from the attract's 2D layer on, in the boot's order, then the attract's first scene as the title's frames
+ * preload it (practice_attract_prepare; nm_practice_attract_start finds it ready). Nothing here touches AICAflow. */
+static const char *practice_boot_stage="boot load";
+static int practice_boot_load(void *unused) {
+    (void)unused;
+    practice_boot_stage="attract 2D layer";
+    if(!nm_attract_2d_render_load(practice_root)) return 0; /* resident from power-on (render/ui/attract_2d_render.h) */
+    practice_boot_stage="course packs";
+    if(!practice_course_load(0)) return 0;
+    if(!practice_attract_prepare(NULL)) { practice_boot_stage=practice_attract_stage;return 0; }
+    return 1;
+}
+#endif
 int nm_practice_run(const char *root) {
     practice.asset_root=root;
 #if !defined(NATIVE_RACE_SCRIPT) && !defined(NATIVE_DRIVING_TEST)
@@ -2243,7 +2264,13 @@ int nm_practice_run(const char *root) {
     nm_frontend_pool_reset(&practice_pool);
     practice_root=root;
     if (!enj_mode_push(&practice_mode)) return 1;
+#ifdef NM_SPLASH
+    /* AICAflow alone, for the splash; the effects' tables in the heap where nm_sound_init would allocate them. The
+     * game's sound follows the splash (nm_boot_splash). Failure is reported there; splash and game then run silent. */
+    if(nm_sound_start()) (void)nm_sfx_reserve(root);
+#else
     nm_sound_init(root); /* Failure is reported there; the game then runs silent. */
+#endif
     nm_race_sound_hook_reset(1); /* 18f30: once per power-on, not per race. */
     /* Sample profile builds: the buffer first, below every asset (heap.h). */
     nm_sample_reserve();
@@ -2261,6 +2288,10 @@ int nm_practice_run(const char *root) {
 #else
     nm_game_save_boot(nm_race_record_seeds,1);
 #endif
+#ifdef NM_SPLASH
+    /* The splash, the rest of the boot's loads behind it (practice_boot_load), then the game's sound. */
+    if(!nm_boot_splash(practice_boot_load,root)) { stage=practice_boot_stage;goto done; }
+#else
     stage="attract 2D layer";
     if(!nm_attract_2d_render_load(root)) goto done; /* resident from power-on (render/ui/attract_2d_render.h) */
     /* The course packs: the race's course (an AUTO_START race) or the attract's (course 0); the scene start loads
@@ -2270,6 +2301,7 @@ int nm_practice_run(const char *root) {
     if(!practice_course_load(practice_race_course)) goto done;
 #else
     if(!practice_course_load(0)) goto done;
+#endif
 #endif
 #ifdef DAYTONA_AUTOSTART
 #if DAYTONA_AUTOSTART == 2

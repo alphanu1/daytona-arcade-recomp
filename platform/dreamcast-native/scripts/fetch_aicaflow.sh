@@ -4,13 +4,21 @@
 # AICAforge is AICAflow's own pinned submodule (dependencies/AICAforge);
 # AICAflow's authoring-dependencies target initialises it and AICAforge's
 # pinned AICAflow SDK non-recursively, as AICAflow's docs/dependencies.md asks.
-# AICAflow f448121 (firmware ABI 8: status reported by interrupt, no polling) was origin main on 16 October 2026;
-# AICAforge e77de852 (origin main on 15 October) is still its pin. The host library (driver/sh4, built by the
-# platform/dreamcast-native Makefile) and firmware/aicaflow.drv come from the same checkout and must match.
+# AICAflow 0366de7 (firmware ABI 14, format API 6; firmware sha256 fcaf2044) is origin main, 8 December 2026, the
+# merge of AICAflow #39 after #38: e47ae76, the merge of AICAflow #35 (23 November 2026), plus the logo and
+# driver/splash, the splash screen as a library (NATIVE_SPLASH, include/boot_splash.h); the host library, its headers
+# and the firmware are e47ae76's unchanged. AFS scenes with streamed slots, flows over up to four banks, AFM songs (sections in
+# an order: AICAflow #26), songs find their bank table (#27), a NOTE on a voice still keyed on starts the note again
+# (#28; t03's B has 20 such notes), calls wait for the driver lock unless an upload holds it (#31), and
+# afx_asset_reserve (#35; code/audio/sound.c sizes the asset table once, so it never moves in the heap).
+# The race pieces t03-t05 are songs. AICAforge b644895 is origin main, the merge of AICAforge #17 (AFBM coding lines;
+# #16 before it: song structure and trimming in bank maps). The host library (driver/sh4, built by the
+# dreamcast-native Makefile) and firmware/aicaflow.drv come from the same checkout and must match: ABI 14
+# firmware and an older host library (or the reverse) do not work together.
 set -eu
-AICAFLOW_COMMIT=f4481210a8a9fa8248a74b6e6e56da38c0df5c61
-AICAFORGE_COMMIT=e77de85282035a679887f3166cf7caf6a0d61b16
-ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd -P)"
+AICAFLOW_COMMIT=0366de7e780cdd800f634391c33e1aa05768aea7
+AICAFORGE_COMMIT=b644895ffde06407cb7e402f22335321a877abef
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/extern/aicaflow"
 [ -d "$DEST/.git" ] || git clone https://github.com/dfchil/aicaflow.git "$DEST"
 git -C "$DEST" fetch --depth 1 origin "$AICAFLOW_COMMIT" 2>/dev/null || true

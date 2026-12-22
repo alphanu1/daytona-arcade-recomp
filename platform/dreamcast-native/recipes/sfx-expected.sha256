@@ -1,6 +1,29 @@
-# sha256 of build_sfx.sh's outputs from MAME's daytona93 set (17 October 2026; --voices stream; banks.tsv with build_music.sh's PCM8 t03)
-38fa7b0cd6ae45e2e4da740a6c3d2b137fe551b1d6241950fbde4e30c3d5a53f  sfx/banks.tsv
-5390f07f6d1fc5d33b22d6955677e66f4bd018d5c57b592acdcc6ef5922acce7  sfx/race.afb
-fc5bf28ae4f86ff98a7b6698ddb9895b3032567062a468844cdb6284b59a2dfc  sfx/race.dsx
+# sha256 of build_sfx.sh's outputs from MAME's daytona93 set (17 October 2026; --voices stream; banks.tsv with build_music.sh's PCM8 t03);
+# unchanged with AICAflow 9666693 / AICAforge 1b4cf8b (5 of 5 identical, 13 November 2026). With AICAflow 029b521 /
+# AICAforge e311479 (14 November 2026) t03 is a trimmed song (t03.afm, 288 runtime bytes): race.afb, race.dsx, render.tsv
+# and voices.pak identical; banks.tsv leaves 248,667 bytes beside the race music (1,338,117) instead of the flow's.
+# 14 November 2026, later: race drops 9e01, 9e02, 9e09, 9e0f and 9e2a (recipes/sfx-banks.txt), 62 -> 57 flows,
+# 485,984 -> 436,576 bytes of AICA RAM; t03 with its ADPCM coding lines leaves 579,035 beside it. render.tsv, voices.pak identical.
+# 16 November 2026: no voices.pak; the announcer's phrases are one pack per music track (sfx/tNN.afb, .dsx; the tNN
+# lines of sfx-banks.txt; build_sfx.sh --music and --music-adpcm from build_assets.sh). race.afb, race.dsx and
+# render.tsv identical; banks.tsv lists the packs and what each leaves beside the race bank and its track.
+fb5c42159862c066de71931876294bb796829f2cd4c6b9ab2a5444498e03cae8  sfx/banks.tsv
+0005e992898b4dd9c87b7caae02c3545939d1a4b1c34620c30a8065df13a03a2  sfx/race.afb
+096189a896dd98817ba19b1c47a0f0f4ea3117cfb446d3bdbcdc22009434b9a6  sfx/race.dsx
 3183d55c681b3783d93ad33c9e2a24d4accbc495bd970125176a6a5ad25952c6  sfx/render.tsv
-8e05e226fcf71f74b672708d6c2abf66b6d4a87f5d2e10334adb6a6603789f7d  sfx/voices.pak
+99da0a8b6090f65f90b3e0a7de7e94dc176969a437e02bb9cf11fe6f27427263  sfx/t02.afb
+81bf2ae2fc67145774a1f404915d2508cca07ce9fc5d955c11a9aad29f5d175a  sfx/t02.dsx
+b7bae2943768176c0b6de78e03571ef326aca2c4b72e12aa9706b8eb520bd735  sfx/t03.afb
+3bf4042ed030dbfa5276d3f960bf2a08f926b9e3cbe69a2abbe49acbb0e0c6f7  sfx/t03.dsx
+9b35d1b2d83dfafa61f65ca872cb4b46332d34fc25d6986e4f6c40432a80f7dd  sfx/t04.afb
+95e82f6a0f8b0f5a88077f9ed46eb5995eb0c8347ab0ae80fa00b0bb44428aa9  sfx/t04.dsx
+af2e70ffdedfba9715fdb7d14dcba02857af93f69620441ae487928bd2bf8cb1  sfx/t05.afb
+bbcfa5896f0e92d50b6408f04c6e342a0944a1b5714496a24c69aba7d3ff55f4  sfx/t05.dsx
+2df411916c38e8ef29cf81f3776386130da65628e137ea98a44a56bce652182d  sfx/t11.afb
+e3a914374a0b2d9fdf12b9766fdeb474077b412b1ac9202e644a3ee01941a24c  sfx/t11.dsx
+ca72fc2a7f0c6c0b51b7809fecade58a10f49d813e495c6a34df9eb5539ff9c6  sfx/t12.afb
+842ef11206ea3469bc3be21a93dee25511f405e58af7b7b6787be8504c165ec3  sfx/t12.dsx
+ca72fc2a7f0c6c0b51b7809fecade58a10f49d813e495c6a34df9eb5539ff9c6  sfx/t13.afb
+842ef11206ea3469bc3be21a93dee25511f405e58af7b7b6787be8504c165ec3  sfx/t13.dsx
+507aca0f8dd6664851989d84f012a2cd746184212e526b858e6622551a1edc61  sfx/t16.afb
+4e5a375d05ee4d30ff4c5c162b503be68cf35fd564a0b970e8400965ed2366c1  sfx/t16.dsx

@@ -211,22 +211,25 @@ for every controller value, from the driver's tables with `afx_vgm`'s formulas.
 | AICA RAM | 485,984 bytes (32-byte allocations); 25,050 left beside the race recording t03 (1,561,734) |
 | SH4 heap | about 17 KB kept (`tools/heap_budget.py` models it) |
 
-The announcer's phrases beyond the countdown: the 50 a race can play (`sfx-banks.txt`, line `voices`;
-588 KB of ADPCM samples) do not fit beside the PCM8 race music. Two options, measured on 17 October 2026
-(AICA arena 2,072,768 bytes; SH4 heap: the stats ELF's `make check`, budget 3,145,728 free while the scene
-runs):
+The announcer's phrases come in packs, one per music track (`sfx-banks.txt`, the `tNN` lines): the phrases the
+original requests while that track plays (its sound commands over all 34 `recipes/inputs` scripts), and for the
+race pieces every phrase their course's announcement rows can ask for. `code/audio/sound.c` loads a track's pack
+(`sfx/tNN.afb`, `sfx/tNN.dsx`) into AICA RAM before the track itself and frees it with the track, so the phrases
+play as resident effects, with nothing read during a race. Requests made while a track loads (the original asks
+for a scene's first phrase with its music command) wait for its pack. Measured 16 November 2026 (AICA arena
+2,072,768 bytes, beside the race bank's 436,576):
 
-| | streamed (`--voices stream`, `NATIVE_SFX_VOICE_STREAM=1`) | resident (`--voices resident`, music in ADPCM) |
-| --- | --- | --- |
-| race music | t03 PCM8, 1,561,734 bytes | t03 ADPCM (`build_music.sh --adpcm`), 908,544 bytes; the whole soundtrack in ADPCM (t01, t06, t11 in PCM8 no longer fit beside the bank) |
-| AICA RAM | race bank 485,984 + the playing phrase (at most 23,904): 1,146 left | race bank with the phrases 1,106,208: 58,016 left beside t03 |
-| SH4 heap free | 3,264,736 (directory, the 24 KB phrase buffer, an 8 KiB worker stack) | 3,306,872 (as without phrases: 3,307,536) |
-| G2 / CPU | per phrase: the read (from /cd a worker thread below the game's priority; from dcload's /pc, whose calls hold the CPU, the main thread in its idle wait for the PVR, one chunk a frame sized to the shortest recent wait), then the samples by chunked G2 DMA over a few updates, never waited for | none in the race (1.1 MB more at start-up) |
-| timing | a phrase starts once read and uploaded (the log reports its start latency in updates); one at a time, two waiting at most (the original can overlap two) | as the original |
-| quality | voices ADPCM, music PCM8 | voices ADPCM, music ADPCM (4-bit: noise on cymbals and quiet passages) |
+| pack | phrases | AICA RAM | left beside its track |
+| --- | --- | --- | --- |
+| t02 (select) | 13 | 265,984 | 788,147 (PCM8) |
+| t03 (Beginner) | 45 | 551,456 | 27,579 (PCM8, t03's ADPCM coding lines) |
+| t04 (Advanced) | 45 | 516,672 | 376,714 (the ADPCM copy) |
+| t05 (Expert) | 34 | 396,800 | 365,328 (the ADPCM copy) |
+| t11, t12, t13 (podium) | 4, 3, 3 | 53,152, 47,168, 47,168 | 689,157 and more |
+| t16 (victory lane) | 4 | 52,864 | 1,313,774 |
 
-`build_sfx.sh` fails when the largest streamed phrase does not fit beside the race bank and t03, and when the
-race bank leaves less than 4 KiB. `sfx-expected.sha256` holds the default (`--voices stream`) outputs' hashes.
+`build_sfx.sh` fails when the race bank leaves less than 4 KiB beside t03, and when a pack leaves less than 4 KiB
+beside the race bank and its track (PCM8, or the ADPCM copy of `--music-adpcm`, as `sound.c` chooses).
 
 The game's side: `include/race_sound.h` reproduces the commands the original
 derives from gameplay state (engine rpm `be17`, slip `be19`, the start voices,
@@ -242,7 +245,7 @@ fast race in order.
 | --- | --- |
 | `build_assets.sh` | the driver |
 | `build_music.sh` | the soundtrack: vgmrips pack to AICAflow AFB/AFX (see Music above); `build_assets.sh --music` runs it |
-| `build_sfx.sh`, `sfx-banks.txt`, `sfx-expected.sha256` | the sound effects and announcer phrases: ROM set to AICAflow banks and `voices.pak` (see Sound effects above); `build_assets.sh` runs it |
+| `build_sfx.sh`, `sfx-banks.txt`, `sfx-expected.sha256` | the sound effects and announcer phrases: ROM set to AICAflow banks, the race bank and one phrase pack per music track (see Sound effects above); `build_assets.sh` runs it |
 | `key_pack.py` | binding-key DNT4 packs (world, cars): the bindings `prepare_palette_materials.py` and `prepare_face_order.py --materials` read, without texture data |
 | `world-dnt4-resources.txt` | per world material header the texture resource number of the historical world DNT4 (face order ranks) |
 | `world-object-models.txt` | model addresses drawn by the arcade outside the cells and car lists (`prepare_world_objects.py lists --extra-models`) |
@@ -261,7 +264,7 @@ fast race in order.
 | `inputs/inputs-prop-{advanced,expert}.txt` | the finishing race's inputs to the road before a prop of kind 2230ac, then `tests/drive_race_native.c --target` into it at speed index 54: its slow knock set, which no race reaches (the step `props_slow`: `m2segment ROM N --inputs ... --trace-race R --trace-props RUN.bin`, `tests/test_props.c`) |
 | `inputs/games-{A..J}.txt` | a game started in the title or the V.R. demo, and two games on the same or another course, with the credit in the cinematic, the ranking overlay, the demo or the title, one after a podium and a name entry: the original's runs of `tests/test_games_lockstep.py` (`m2segment ROM N --inputs ... --trace-frontend frontend-X.trace --trace-race race-X.trace --trace-attract`) |
 | `expected.sha256` | sha256 of the asset sets and headers as delivered on 14 October 2026 (assets-ssfar4cf3 added that night, assets-ssfar4cf3r, assets-ssfar4e, assets-ssfar4eu and assets-ssfar4f on 15 October; car-damage.dnb and the music/ rows of every set that night) |
-| `music-expected.sha256` | sha256 of the default outputs of `build_music.sh` (AICAflow c6b116dd and f448121, AICAforge e77de852) |
+| `music-expected.sha256` | sha256 of the default outputs of `build_music.sh` (AICAflow c6b116dd, f448121, 9666693, 029b521 and c8fea2a; AICAforge e77de852, 1b4cf8b, c7976f3, its merge e311479, d45f9cd and its merge b644895; t03-t05 are songs and every bank is trimmed since 029b521) |
 
 ## Dependency graph
 

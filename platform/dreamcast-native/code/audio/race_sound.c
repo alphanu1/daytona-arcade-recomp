@@ -4,7 +4,6 @@
 #include "audio/sound.h"
 #include "race_sound.h"
 #include "audio/sfx.h"
-#include "race_intent_data.h"
 #include <stdio.h>
 
 static struct {
@@ -56,22 +55,7 @@ uint32_t nm_race_sound_hook_before(const nm_race_scene_t *race,unsigned profile_
         (int)profile_count-1-race->cars[0].car.phase[0],profile_count-1);
 }
 
-/* The streamed phrases' prefetch (race_sound.h nm_race_sound_hints, course 0's tables). */
-static const nm_road_awards_t *course_awards; /* nm_race_sound_hook_course */
-void nm_race_sound_hook_course(const nm_road_awards_t *awards) { course_awards=awards; }
-
-static void hints(const nm_race_scene_t *race) {
-    uint32_t keys[8];
-    const unsigned n=nm_race_sound_hints(course_awards,race->award.counter,
-        nm_race_announcement_rows+nm_race_announcement_offsets[0],
-        nm_race_announcement_counts[0],nm_race_announcement_ranks,nm_race_intent_rows,nm_race_intent_alternate[0],
-        race->announcement_cursor,race->cars[0].rank,race->award.remaining,race->shared.clock,keys);
-    (void)nm_race_intent_special;
-    nm_sfx_hint(keys,n);
-}
-
 void nm_race_sound_hook_tick(const nm_race_scene_t *race,uint32_t countdown) {
-    hints(race);
     play(countdown);
     if(race->active_phase==22 && race->phase==22 && race->shared.clock!=race_sound.clock) /* 35e0..36e0 */
         play(nm_race_sound_beep(&race_sound.beep,race->shared.flags,race->award.remaining));

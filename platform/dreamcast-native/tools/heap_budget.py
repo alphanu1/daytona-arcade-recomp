@@ -78,7 +78,7 @@ class Heap:
 
     # Owners whose blocks a library allocates (KOS threads, AICAflow, newlib's stdio buffers): plain malloc, never
     # raised to the game's alignment.
-    LIBRARY = {'voices worker thread', 'voices worker stack', 'AICAflow asset slots'}
+    LIBRARY = {'AICAflow asset slots'}
 
     def __init__(self, start, min_alignment=0):
         self.start = self.top_base = (start + 7) & ~7
@@ -560,13 +560,26 @@ def presentation(heap, assets, hud_scratch=33 * 1024):
     heap.alloc('HUD upload scratch', hud_scratch, 32, kind='scratch'); heap.release('HUD upload scratch')
 
 
-VOICE_STREAM = False  # NATIVE_SFX_VOICE_STREAM=1 (the ELF's name has -voices): main reads it from --elf
+AFX_ASSET_SLOTS = 128  # afx_asset_reserve in nm_sound_init (code/audio/sound.c)
+AFX_SLOT_BYTES = 84  # AICAflow's afx_asset_slot_t (driver/sh4/src/host_internal.h)
+
+
+def grow_asset_slots(heap, need):
+    """AICAflow's table of asset handles when more than it holds are live at once: realloc, doubling (the new array,
+    then the old one freed; release() frees the oldest block of a name). Not with the reserve, unless it is short."""
+    slots = getattr(heap, 'afx_slots', 0)
+    if not slots: return
+    while slots < need:
+        heap.alloc('AICAflow asset slots', AFX_SLOT_BYTES * 2 * slots); heap.release('AICAflow asset slots'); slots *= 2
+    heap.afx_slots = slots
 
 
 def sound_effects(heap, assets):
-    """nm_sfx_init (code/audio/sfx.c), from nm_sound_init before any asset: the .dsx while its flows upload, the
-    directory (12 bytes a flow), the engine table and AICAflow's asset slots (80 bytes each, the array doubling from
-    16; music and bank included). Nothing without ASSET_DIR/sfx/race.dsx."""
+    """nm_sound_init (code/audio/sound.c): AICAflow's asset table reserved at once, AFX_ASSET_SLOTS of 84 bytes. Then
+    nm_sfx_init (code/audio/sfx.c) before any other asset: the .dsx while its flows upload, the directory (12 bytes a
+    flow) and the engine table. Only the table without ASSET_DIR/sfx/race.dsx."""
+    heap.alloc('AICAflow asset slots', AFX_SLOT_BYTES * AFX_ASSET_SLOTS)
+    heap.sfx_flows, heap.afx_slots = 0, AFX_ASSET_SLOTS
     dsx = Path(assets) / 'sfx' / 'race.dsx'
     if not dsx.is_file(): return
     data = dsx.read_bytes()
@@ -574,23 +587,9 @@ def sound_effects(heap, assets):
     heap.alloc('sound effects .dsx (while the flows upload)', len(data), kind='load')
     heap.alloc('sound effects directory', 12 * flows)
     if struct.unpack_from('<I', data, 16)[0]: heap.alloc('sound effects engine table', (8 * 128 * 3 + 2 * 16 * 3) * 2)
-    slots = 16
-    while slots < flows + 3: slots *= 2
-    heap.alloc('AICAflow asset slots', 80 * slots)
     heap.release('sound effects .dsx (while the flows upload)')
-    pak = Path(assets) / 'sfx' / 'voices.pak'
-    if VOICE_STREAM and pak.is_file():
-        # voice_init (NM_SFX_VOICE_STREAM): the pack's directory (read, then kept as entries), four slots of the
-        # largest phrase (its bank to a 32-byte end, then its flow) and the worker thread (8 KiB stack, its kthread_t).
-        head = pak.read_bytes()[:12 + 20 * 256]
-        count = struct.unpack_from('<I', head, 8)[0]
-        entries = [struct.unpack_from('<5I', head, 12 + 20 * i) for i in range(count)]
-        need = 4 * max((((bank + 31) & ~31) + flow + 31) & ~31 for _, _, bank, _, flow in entries)  # VOICE_SLOTS
-        heap.alloc('voices directory (read)', 20 * count, kind='load')
-        heap.alloc('voices directory', 20 * count)
-        heap.release('voices directory (read)')
-        heap.alloc('voices slots (four of the largest phrase)', need, 32)
-        heap.alloc('voices worker thread', 512); heap.alloc('voices worker stack', 8192)
+    heap.sfx_flows = flows
+    grow_asset_slots(heap, flows + 3)
 
 
 def load_head(heap, assets, car, car_dnt, world, world_dnt, profile):
@@ -801,10 +800,27 @@ ADVERTISE_TRACK, GAME_START_TRACK, NAME_TRACK = 1, 2, 17
 
 
 def music(heap, assets, track):
-    """sound.c load_step: the bank streamed through the staging buffer (files unbuffered), then the flow read whole and
-    uploaded; both freed. The ADPCM copy (music/adpcm/) has the same flow."""
-    flow = Path(assets) / 'music' / ('t%02u.afx' % track)
+    """sound.c load_step: first the track's phrase pack, if it has one (sfx/tNN.afb streamed through the staging
+    buffer, its sfx/tNN.dsx read whole while sfx.c uploads its flows and keeps a directory of them, 12 bytes a flow,
+    until the next track's load; AICAflow's asset slots grow with the flows), then the recording: its bank streamed
+    through the staging buffer (files unbuffered), then the flow read whole and uploaded; both freed. A song's tNN.afm
+    is read the same way, in place of its flow. The ADPCM copy (music/adpcm/) has the same flow or song."""
+    flow = Path(assets) / 'music' / ('t%02u.afm' % track)
+    if not flow.is_file(): flow = flow.with_suffix('.afx')
     if not flow.is_file(): return
+    if getattr(heap, 'pack_kept', False):
+        heap.release('phrase pack directory'); heap.pack_kept = False
+    dsx = Path(assets) / 'sfx' / ('t%02u.dsx' % track)
+    if dsx.is_file():
+        data = dsx.read_bytes()
+        flows = struct.unpack_from('<I', data, 8)[0]
+        heap.alloc('phrase pack staging buffer', MUSIC_STAGING, 32, kind='scratch')
+        heap.release('phrase pack staging buffer')
+        heap.alloc('phrase pack .dsx (while the flows upload)', len(data), kind='scratch')
+        heap.alloc('phrase pack directory', 12 * flows)
+        heap.pack_kept = True
+        grow_asset_slots(heap, getattr(heap, 'sfx_flows', 0) + flows + 5)  # the banks, the recording's flow and song
+        heap.release('phrase pack .dsx (while the flows upload)')
     heap.alloc('music staging buffer', MUSIC_STAGING, 32, kind='scratch')
     heap.release('music staging buffer')
     heap.alloc('music flow (while it uploads)', flow.stat().st_size, kind='scratch')
@@ -1063,7 +1079,6 @@ def main():
     if arguments.elf:
         nm = subprocess.run([sh_tool('nm'), arguments.elf], capture_output=True, text=True, check=True).stdout
         image_end = next(int(line.split()[0], 16) for line in nm.splitlines() if line.endswith(' _end'))
-        globals()['VOICE_STREAM'] = '-voices-' in Path(arguments.elf).name or Path(arguments.elf).name.endswith('-voices.elf')
         globals()['FAR_DIRECT'] = '-fardirect' in Path(arguments.elf).name or arguments.far_direct
         globals()['WORLD_SPANS'] = '-spans' in Path(arguments.elf).name or arguments.world_spans
         tight = re.search(r'-tight([123]?)-', Path(arguments.elf).name)

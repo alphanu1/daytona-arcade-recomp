@@ -71,6 +71,14 @@ $(AICAFLOW_LIB): FORCE_AICAFLOW
 FORCE_AICAFLOW:
 $(ENJ_BUILDDIR)/code/audio/sound.o: $(AICAFLOW_ROOT)/firmware/aicaflow.drv include/audio/music_map.h include/audio/sfx.h
 $(ENJ_BUILDDIR)/code/audio/sound.o: DEFINES += $(NATIVE_SOUND_DEFINES)
+# NATIVE_SPLASH=1 (local.cfg.mk): AICAflow's splash library, built and tracked the same way; code/boot_splash.c,
+# which runs it, outside the LTO unit as the other boot and front-end units are.
+ifeq ($(NATIVE_SPLASH),1)
+$(ENJ_BINDIR)/$(ENJ_BASENAME).elf: $(AICAFLOW_SPLASH_LIB)
+$(AICAFLOW_SPLASH_LIB): FORCE_AICAFLOW
+	$(MAKE) -C $(@D)
+$(ENJ_BUILDDIR)/code/boot_splash.o: DEFINES += -fno-lto
+endif
 endif
 # NATIVE_HOT_ORDER (local.cfg.mk): relink when the ordering file changes.
 ifeq ($(NATIVE_HOT_ORDER),1)
@@ -156,10 +164,16 @@ ifndef NATIVE_TRANSFER_BENCH
 	  -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include -I$(AICAFLOW_ROOT)/driver/sh4/include \
 	  tests/test_sfx.c -o $(ENJ_BUILDDIR)/sfx-check
 	$(ENJ_BUILDDIR)/sfx-check $(if $(wildcard $(ENJ_ROMDIR)/sfx/race.dsx),$(abspath $(ENJ_ROMDIR))/)
-	cc -std=gnu11 -O1 -Wall -Wextra -Werror -DNM_SFX_VOICE_STREAM=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  -Iinclude -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include \
-	  -I$(AICAFLOW_ROOT)/driver/sh4/include tests/test_sfx.c -o $(ENJ_BUILDDIR)/sfx-voices-check
-	$(ENJ_BUILDDIR)/sfx-voices-check
+# The same two with NATIVE_SPLASH=1's start in two parts (include/boot_splash.h: nm_sound_start, nm_sfx_reserve), in
+# every build: the checks are of the sources, not of the ELF.
+	cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -DNM_SPLASH \
+	  -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include -I$(AICAFLOW_ROOT)/driver/sh4/include \
+	  -pthread tests/test_sound.c -o $(ENJ_BUILDDIR)/sound-splash-check
+	$(ENJ_BUILDDIR)/sound-splash-check
+	cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -DNM_SPLASH \
+	  -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include -I$(AICAFLOW_ROOT)/driver/sh4/include \
+	  tests/test_sfx.c -o $(ENJ_BUILDDIR)/sfx-splash-check
+	$(ENJ_BUILDDIR)/sfx-splash-check $(if $(wildcard $(ENJ_ROMDIR)/sfx/race.dsx),$(abspath $(ENJ_ROMDIR))/)
 endif
 ifndef NATIVE_TRANSFER_BENCH
 	cc -std=c11 -O1 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -fsanitize=address,undefined -Iinclude -I$(abspath $(RACE_ASSET_DIR)) -I$(abspath $(NATIVE_PODIUM_DATA_DIR)) tests/test_podium_scene.c code/drive.c code/contact.c code/road.c code/path.c -lm -o $(ENJ_BUILDDIR)/podium-scene-check

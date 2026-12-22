@@ -9,7 +9,7 @@
 # OUTDIR   new or partly built output directory (each finished step leaves OUTDIR/stamps/STEP; a rerun skips those).
 # --music ARCHIVE  the soundtrack: vgmrips' Daytona USA pack (not in the ROM set; a browser download, see build_music.sh,
 #          which this runs as the step "music", about 15 s; it needs platform/dreamcast-native/scripts/fetch_aicaflow.sh run once). Every asset
-#          set gets music/tNN.afb and tNN.afx of the 45 tracks, the files the ELF reads. One of --music and --no-music
+#          set gets music/tNN.afb and tNN.afx (tNN.afm for the songs t03-t05) of the 45 tracks, the files the ELF reads. One of --music and --no-music
 #          is required, unless an earlier run of OUTDIR finished the step "music".
 # --no-music  asset sets without music/ (the game runs silent); their music rows are reported as one line.
 #          The sound effects (the step "sfx", build_sfx.sh, about 30 s) come from the ROM set's sound ROMs: every
@@ -56,8 +56,9 @@
 #                            nothing; chosen 14 October)
 #   OUTDIR/assets-ssfar4c/   ssfar4b without mip chains on the forest floor and the stand glazing
 #   OUTDIR/assets-ssfar4b/   the set before that; OUTDIR/assets-VARIANT/ for --variants
-#   OUTDIR/assets-*/music/   in every set (not with --no-music): tNN.afb, tNN.afx of build_music.sh's defaults
-#   OUTDIR/assets-*/sfx/     in every set (ROM a .zip): race.afb, race.dsx, voices.pak of build_sfx.sh (work/sfx-out: all)
+#   OUTDIR/assets-*/music/   in every set (not with --no-music): tNN.afb, tNN.afx or tNN.afm of build_music.sh's defaults
+#   OUTDIR/assets-*/sfx/     in every set (ROM a .zip): race.afb, race.dsx and the phrase packs tNN.afb, tNN.dsx of
+#                            build_sfx.sh (work/sfx-out: all)
 #   OUTDIR/headers/*         the generated header directories the ELF build needs; OUTDIR/make-vars.txt lists them
 #   OUTDIR/elf/{stats,stats-manual,controller}/  with --elf: bin/*.elf, loaded.sha256 (every loadable section)
 #   OUTDIR/outputs.sha256    sha256 of every output; compared with recipes/expected.sha256 at the end
@@ -168,7 +169,7 @@ fi
 # effects' race bank (1,616,201 and 1,818,799 bytes of bank and flow against 1,586,784 left of 2,072,768): an ADPCM
 # copy of each in music/adpcm/, which code/audio/sound.c loads when the PCM8 one does not.
 MA=$W/music-adpcm
-DESC_music_adpcm="race music of Advanced and Expert in ADPCM (t04, t05; afx_vgm --adpcm) -> OUTDIR/work/music-adpcm/music"
+DESC_music_adpcm="race music of Advanced and Expert in ADPCM (t04, t05; afx_vgm --adpcm --map recipes/music.afbm) -> OUTDIR/work/music-adpcm/music"
 music_adpcm() {
   local vgm=$REPO/extern/aicaflow/dependencies/AICAforge/build/afx_vgm validate=$REPO/extern/aicaflow/driver/build/afx_validate
   fresh $MA; mkdir -p $MA/vgz $MA/music
@@ -176,8 +177,8 @@ music_adpcm() {
   local src
   for src in $MA/vgz/*.vgz; do
     local num=${${src:t:r}%% *}
-    $vgm $src $MA/music/t$num.afx --adpcm
-    $validate $MA/music/t$num.afx
+    $vgm $src $MA/music/t$num.afm --adpcm --map $RC/music.afbm  # songs, trimmed, as recipes/music.afbm says
+    $validate $MA/music/t$num.afm
   done
   rm -rf $MA/vgz $MA/music/*.afc(N) $MA/music/*.afv(N)
   ls -l $MA/music
@@ -191,7 +192,12 @@ fi
 # From the ROM set's sound ROMs (a .zip; the imported images have none), beside the race music it must fit with.
 SX=$W/sfx-out
 DESC_sfx="sound effects: build_sfx.sh on the ROM set (native sequencer, AICAforge afx_vgm, ADPCM/PCM8) -> OUTDIR/work/sfx-out/sfx"
-sfx() { local music=(); (( NOMUSIC )) || music=(--music $MU/music); fresh $SX; zsh $RC/build_sfx.sh $ROM $SX $music; }
+sfx() {
+  local music=()
+  (( NOMUSIC )) || music=(--music $MU/music)
+  (( NOMUSIC )) || [[ ! -f $MA/music/t05.afm ]] || music+=(--music-adpcm $MA/music)
+  fresh $SX; zsh $RC/build_sfx.sh $ROM $SX $music
+}
 SFX=0
 if [[ $ROM == *.zip ]]; then
   [[ -f $REPO/extern/aicaflow/dependencies/AICAforge/Makefile ]] || { print -u2 -r -- "no AICAflow/AICAforge in extern/aicaflow: run platform/dreamcast-native/scripts/fetch_aicaflow.sh"; exit 2; }
@@ -926,9 +932,9 @@ assets() {
     mkdir -p $d/attract-2d; cp $W/attract-2d/attract-2d.dt $d/attract-2d/
     cp $G/packs/world-$set-strips.dnm $d/world.dnm
     cp $G/packs/world-$set-mip.dnt $d/world.dnt
-    if (( ! NOMUSIC )); then mkdir -p $d/music; cp $MU/music/t<01-45>.afb $MU/music/t<01-45>.afx $d/music/; fi
-    if (( ! NOMUSIC )) && [[ -f $MA/music/t05.afx ]]; then mkdir -p $d/music/adpcm; cp $MA/music/t0[45].af[bx] $d/music/adpcm/; fi
-    if (( SFX )); then mkdir -p $d/sfx; cp $SX/sfx/race.afb $SX/sfx/race.dsx $d/sfx/; [[ ! -f $SX/sfx/voices.pak ]] || cp $SX/sfx/voices.pak $d/sfx/; fi
+    if (( ! NOMUSIC )); then mkdir -p $d/music; cp $MU/music/t<01-45>.af[bxm](N) $d/music/; fi
+    if (( ! NOMUSIC )) && [[ -f $MA/music/t05.afm ]]; then mkdir -p $d/music/adpcm; cp $MA/music/t0[45].af[bm] $d/music/adpcm/; fi
+    if (( SFX )); then mkdir -p $d/sfx; cp $SX/sfx/race.afb $SX/sfx/race.dsx $SX/sfx/t<01-45>.(afb|dsx)(N) $d/sfx/; fi
   done
   {
     print -r -- "# make variables for the ELF build (platform/dreamcast-native/Makefile) against these outputs"

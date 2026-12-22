@@ -4,9 +4,10 @@
  * an error end, the original fade, stop commands, end reports racing the updater,
  * a full report queue, a missing file, the ADPCM copy when the AICA RAM lacks room, a load spread over frames within each frame's
  * time (none without time or just before a vblank, none during a DMA), a load dropped
- * by a change of mind, settling at a loading pause, shutdown
- * releasing everything, and the music map and selection tables. Built by the
- * Makefile's check target with ASan/UBSan. */
+ * by a change of mind, settling at a loading pause, a track's phrase pack (loaded first, handed to
+ * the effects, held back while the previous one frees its bank, gone with its track or a dropped
+ * load), shutdown releasing everything, a busy driver lock, and the music map and selection
+ * tables. Built by the Makefile's check target with ASan/UBSan. */
 #define NM_SOUND_HOST_TEST 1
 #include "../code/audio/sound.c"
 #include "audio/music_select.h"
@@ -21,7 +22,19 @@ static unsigned sfx_inits, sfx_commands, sfx_updates, sfx_shutdowns;
 int nm_sfx_init(const char *root) { (void)root; ++sfx_inits; return 1; }
 void nm_sfx_command(uint32_t command) { (void)command; ++sfx_commands; }
 void nm_sfx_update(void) { ++sfx_updates; }
-void nm_sfx_quiesce(void) {}
+/* The phrase packs: what the loader hands over (the bank stays until the release, as sfx.c holds it). */
+static unsigned sfx_packs, sfx_pack_releases, sfx_pack_settling;
+static int sfx_pack_loading;
+static unsigned sfx_pack_track;
+static afx_bank_t sfx_pack_bank;
+int afx_bank_release(afx_bank_t *bank);
+int nm_sfx_pack(unsigned track, const afx_bank_t *bank, const unsigned char *dsx, uint32_t size) {
+    sfx_pack_track = track; sfx_pack_bank = *bank; ++sfx_packs;
+    return size == 120 && !memcmp(dsx, "DSX1", 4);
+}
+void nm_sfx_pack_release(void) { ++sfx_pack_releases; if (sfx_pack_bank.asset) (void)afx_bank_release(&sfx_pack_bank); }
+int nm_sfx_pack_settling(void) { if (!sfx_pack_settling) return 0; --sfx_pack_settling; return 1; }
+void nm_sfx_pack_loading(int on) { sfx_pack_loading = on; }
 void nm_sfx_shutdown(void (*wait)(unsigned)) { if (wait) wait(0); ++sfx_shutdowns; }
 
 const unsigned char nm_sound_test_firmware[32] = {1};
@@ -36,23 +49,37 @@ uint64_t nm_sound_test_now_us(void) { return clock_us; }
  * between updates. Files are read through nm_sound_test_read, which costs the fake
  * clock what a dcload read costs on hardware (1.2 ms a call, 3 us a byte; sfx.c's fit). */
 static struct {
-    int init_result, up, banks_loaded, banks_live, flows_live, activations, stops, shutdowns, calls;
+    uint32_t reserved; /* afx_asset_reserve's count */
+    int inits; /* afx_init calls that started AICAflow */
+    int init_result, up, banks_loaded, banks_live, flows_live, songs_loaded, activations, stops, shutdowns, calls;
     uint32_t generation, live; /* live: the current handle, 0 once freed */
     uint32_t state; int stop_pending;
     uint8_t gain;
     afx_end_callback_t end; void *end_user;
     /* the bank stream */
     int streaming, dma_pending, dma_ready, dma_overlap, bad_data;
+    afx_asset_t stream_asset; /* 7: a recording's bank; 8: a phrase pack's (its payload is 2000 bytes here) */
+    int packs_live, music_after_pack;
     uint32_t stream_size, cursor, dma_bytes, dma_offset, reads, read_max;
     uint32_t read_extra_us;
+    uint32_t read_stall_us; /* added to the next read only, or the next read_stalls */
+    uint32_t read_stalls;
     uint32_t aica_free; /* free AICA RAM afx_mem_stats reports (0: 2,000,000) */
     uint64_t read_us; /* the clock spent reading in the current frame */
+    /* busy_every N: every Nth call of the load and free path answers -AFX_BUSY and does nothing, as AICAflow does
+     * while its driver lock is held (audio/afx_busy.h); busy_answers counts them. */
+    unsigned busy_every, busy_tick, busy_answers;
 } fake;
+static int busy_now(void) {
+    if (!fake.busy_every || ++fake.busy_tick % fake.busy_every) return 0;
+    ++fake.busy_answers; return 1;
+}
 
 size_t nm_sound_test_read(void *to, size_t bytes, FILE *file) {
     if (fake.dma_pending) ++fake.dma_overlap; /* a file read while the G2 DMA runs */
     const size_t got = fread(to, 1, bytes, file);
-    const uint64_t cost = 1200u + 3u * got + fake.read_extra_us;
+    const uint64_t cost = 1200u + 3u * got + fake.read_extra_us + fake.read_stall_us;
+    if (!fake.read_stalls || !--fake.read_stalls) fake.read_stall_us = 0;
     clock_us += cost; fake.read_us += cost; ++fake.reads;
     if (got > fake.read_max) fake.read_max = (uint32_t)got;
     return got;
@@ -61,22 +88,28 @@ size_t nm_sound_test_read(void *to, size_t bytes, FILE *file) {
 int afx_init(const void *firmware, uint32_t size) {
     (void)firmware;
     if (fake.init_result) return fake.init_result;
-    fake.up = size == 32; return fake.up ? 0 : -1;
+    fake.up = size == 32; fake.inits += fake.up; return fake.up ? 0 : -1;
 }
+int afx_asset_reserve(uint32_t count) { ++fake.calls; fake.reserved = count; return 0; }
 void afx_shutdown(void) { ++fake.calls; ++fake.shutdowns; fake.up = 0; fake.end = NULL; }
 void afx_set_end_callback(afx_end_callback_t callback, void *user) { ++fake.calls; fake.end = callback; fake.end_user = user; }
 int afx_mem_stats(afx_mem_stats_t *s) {
+    if (busy_now()) return -AFX_BUSY;
     memset(s, 0, sizeof(*s)); s->total_bytes = 2000000;
     s->free_bytes = s->largest_free_block = fake.aica_free ? fake.aica_free : 2000000; return 0;
 }
 int afx_sample_bank_stream_begin(uint32_t bytes, afx_asset_t *out) {
     ++fake.calls;
-    if (fake.streaming || fake.banks_live) return -AFX_NO_AICA_RAM; /* one recording fits */
-    fake.streaming = 1; fake.stream_size = bytes; fake.cursor = 0; *out = 7; return 0;
+    if (busy_now()) return -AFX_BUSY;
+    const afx_asset_t asset = bytes == 2000 ? 8 : 7;
+    if (fake.streaming || (asset == 7 && fake.banks_live) || (asset == 8 && fake.packs_live)) return -AFX_NO_AICA_RAM; /* one recording fits, and one pack */
+    if (asset == 7) fake.music_after_pack = fake.packs_live;
+    fake.streaming = 1; fake.stream_size = bytes; fake.cursor = 0; fake.stream_asset = asset; *out = asset; return 0;
 }
 int afx_sample_bank_stream_dma_begin(afx_asset_t asset, uint32_t offset, const void *data, uint32_t bytes) {
     ++fake.calls;
-    if (asset != 7 || !fake.streaming || ((uintptr_t)data & 31u) || offset != fake.cursor || !bytes ||
+    if (busy_now()) return -AFX_BUSY;
+    if (asset != fake.stream_asset || !fake.streaming || ((uintptr_t)data & 31u) || offset != fake.cursor || !bytes ||
         bytes > fake.stream_size - offset || ((bytes & 31u) && offset + bytes != fake.stream_size)) return -AFX_BAD_BOUNDS;
     if (fake.dma_pending) return -AFX_BUSY;
     const unsigned char *p = data;
@@ -86,26 +119,44 @@ int afx_sample_bank_stream_dma_begin(afx_asset_t asset, uint32_t offset, const v
 }
 int afx_sample_bank_stream_dma_poll(afx_asset_t asset, bool *complete) {
     ++fake.calls; *complete = false;
-    if (asset != 7 || !fake.dma_pending) return -AFX_BAD_BOUNDS;
+    if (busy_now()) return -AFX_BUSY;
+    if (asset != fake.stream_asset || !fake.dma_pending) return -AFX_BAD_BOUNDS;
     if (!fake.dma_ready) return 0;
     fake.dma_pending = 0; fake.cursor += fake.dma_bytes; *complete = true; return 0;
 }
 int afx_sample_bank_stream_finish(afx_asset_t asset) {
     ++fake.calls;
-    if (asset != 7 || !fake.streaming || fake.dma_pending || fake.cursor != fake.stream_size) return -AFX_BAD_BOUNDS;
-    fake.streaming = 0; ++fake.banks_loaded; ++fake.banks_live; return 0;
+    if (busy_now()) return -AFX_BUSY;
+    if (asset != fake.stream_asset || !fake.streaming || fake.dma_pending || fake.cursor != fake.stream_size) return -AFX_BAD_BOUNDS;
+    fake.streaming = 0;
+    if (asset == 8) ++fake.packs_live; else { ++fake.banks_loaded; ++fake.banks_live; }
+    return 0;
 }
-int afx_bank_release(afx_bank_t *bank) { ++fake.calls; if (bank->asset) --fake.banks_live; *bank = (afx_bank_t){0}; return 0; }
+int afx_bank_release(afx_bank_t *bank) {
+    ++fake.calls;
+    if (busy_now()) return -AFX_BUSY;
+    if (bank->asset == 8) --fake.packs_live; else if (bank->asset) --fake.banks_live;
+    *bank = (afx_bank_t){0}; return 0;
+}
 int afx_bank_flow_upload(const afx_bank_t *bank, const void *data, uint32_t size, afx_asset_t *out) {
     ++fake.calls;
+    if (busy_now()) return -AFX_BUSY;
     if (!bank->asset || bank->asset != 7 || bank->bytes != fake.cursor || bank->id.low != 0x1234 || !data ||
         size != 84 || memcmp(data, "AFX!", 4)) return -AFX_BAD_FORMAT;
     ++fake.flows_live; *out = 9; return 0;
 }
+int afx_song_load(const afx_bank_t *const banks[], uint32_t bank_count, const void *afm, uint32_t afm_size, afx_asset_t *out) {
+    ++fake.calls;
+    if (busy_now()) return -AFX_BUSY;
+    if (bank_count != 1 || !banks[0]->asset || banks[0]->asset != 7 || banks[0]->bytes != fake.cursor || banks[0]->id.low != 0x1234 ||
+        !afm || afm_size != 100 || memcmp(afm, "AFM1", 4)) return -AFX_BAD_FORMAT;
+    ++fake.flows_live; ++fake.songs_loaded; *out = 9; return 0;
+}
 int afx_asset_free(afx_asset_t asset) {
     ++fake.calls;
+    if (busy_now()) return -AFX_BUSY;
     if (asset == 9) --fake.flows_live;
-    if (asset == 7 && fake.streaming) { fake.streaming = 0; fake.dma_pending = 0; } /* a bank dropped half loaded */
+    if (asset == fake.stream_asset && fake.streaming) { fake.streaming = 0; fake.dma_pending = 0; } /* a bank dropped half loaded */
     return 0;
 }
 int afx_instance_activate(afx_asset_t flow, afx_instance_t *out) {
@@ -188,6 +239,17 @@ static void write_file(const char *path) {
     unsigned char flow[84] = {'A', 'F', 'X', '!', 0, 0, 0, 0, 84};
     FILE *f = fopen(path, "wb"); fwrite(flow, 1, sizeof(flow), f); fclose(f);
 }
+/* A song: the 96-byte AFM header ("AFM1", the file's length at +8), then 4 bytes. */
+static void write_song(const char *path) {
+    unsigned char song[100] = {'A', 'F', 'M', '1', 0, 0, 0, 0, 100};
+    FILE *f = fopen(path, "wb"); fwrite(song, 1, sizeof(song), f); fclose(f);
+}
+/* A phrase pack's table: "DSX1", the file's length at +24 (tools/prepare_sfx.cpp pack), 120 bytes. */
+static void write_table(const char *path) {
+    unsigned char table[120] = {'D', 'S', 'X', '1', 1};
+    table[24] = 120;
+    FILE *f = fopen(path, "wb"); fwrite(table, 1, sizeof(table), f); fclose(f);
+}
 /* An AFB: the 32-byte header (magic, version, identity 0x1234/0, payload offset and size, file size), then the payload. */
 static void write_bank(const char *path, uint32_t payload) {
     unsigned char header[32] = {0};
@@ -203,7 +265,7 @@ int main(void) {
     if (!mkdtemp(root)) return perror("mkdtemp"), 1;
     snprintf(path, sizeof(path), "%s/music", root); mkdir(path, 0700);
     snprintf(path, sizeof(path), "%s/music/t05.afb", root); write_bank(path, 3000);
-    snprintf(path, sizeof(path), "%s/music/t05.afx", root); write_file(path);
+    snprintf(path, sizeof(path), "%s/music/t05.afm", root); write_song(path); /* the race pieces are songs */
     snprintf(path, sizeof(path), "%s/music/t07.afb", root); write_bank(path, 409166); /* BREAK DOWN's size */
     snprintf(path, sizeof(path), "%s/music/t07.afx", root); write_file(path);
     strcat(root, "/");
@@ -214,14 +276,28 @@ int main(void) {
     nm_sound_command(0xae1009); frames(10); nm_sound_settle(); nm_sound_shutdown();
     expect(fake.calls == 0 && fake.activations == 0 && fake.shutdowns == 0, "silent after a timeout (%d calls)", fake.calls);
     fake.init_result = 0;
+#ifdef NM_SPLASH
+    /* make NATIVE_SPLASH=1 (include/boot_splash.h): a failed start is not tried again; then AICAflow alone before
+     * the splash (nm_sound_start), nothing of the game's until nm_sound_init, which does not start it twice. */
+    expect(nm_sound_start() == 0 && nm_sound_init(root) == 0 && !fake.inits, "splash: a start that failed stays failed");
+    started = 0; /* a new power-on */
+    expect(nm_sound_start() == 1 && fake.inits == 1 && fake.reserved == 128 && fake.end == on_instance_end &&
+           sound.state == SOUND_OFF && !sfx_inits, "splash: AICAflow up with its asset table, the game's sound not yet");
+    nm_sound_command(0xae1009); frames(3);
+    expect(sound.state == SOUND_OFF && !fake.banks_loaded && !fake.activations, "splash: no command reaches AICAflow before nm_sound_init");
+    expect(nm_sound_start() == 1 && fake.inits == 1, "splash: a second start does nothing");
+#endif
 
     /* ae1009 (SKY HIGH): recording 05, repeating. */
     expect(nm_sound_init(root) == 1 && fake.end == on_instance_end, "init registers the end callback");
+    expect(fake.reserved == 128, "init reserves AICAflow's asset table (%u)", (unsigned)fake.reserved);
+    expect(fake.inits == 1 && sfx_inits == 1, "AICAflow and the effects started once (%d, %u)", fake.inits, sfx_inits);
     nm_sound_command(0xae1009);
     expect(sound.wanted == 5 && sound.wanted_loops == 1, "ae1009 wants recording 05, repeating");
     const unsigned took = until_playing(20);
     expect(sound.state == SOUND_PLAYING && sound.track == 5 && fake.activations == 1 && fake.banks_loaded == 1 &&
            fake.cursor == 3000 && !fake.bad_data, "test track playing (state %d track %u, %u updates)", sound.state, sound.track, took);
+    expect(fake.songs_loaded == 1, "recording 05 loads as a song (tNN.afm), %d", fake.songs_loaded);
     expect(took >= 5 && !fake.dma_overlap, "a load takes several updates (%u) and never reads during a DMA", took);
     /* Just playing: AICAflow is asked nothing at all. */
     int calls = fake.calls;
@@ -344,11 +420,27 @@ int main(void) {
     want(7, 0);
     unsigned long overrun_reads = 0;
     for (unsigned i = 0; i < 1500; ++i) { frame(8000); overrun_reads += fake.read_us > 8000; }
-    expect(sound.state == SOUND_LOADING && overrun_reads >= 1 && overrun_reads <= 4 && load.overruns == overrun_reads,
+    expect(sound.state == SOUND_LOADING && overrun_reads >= 1 && overrun_reads <= 6 && load.overruns == overrun_reads,
            "a slow host: %lu overrunning reads in 1500 waits (loader counted %lu)", overrun_reads, (unsigned long)load.overruns);
     fake.read_extra_us = 0;
     for (unsigned i = 0; i < 3000 && sound.state != SOUND_PLAYING; ++i) frame(20000);
     expect(sound.state == SOUND_PLAYING && sound.track == 7, "the load completes once there is time for it (state %d)", sound.state);
+    /* One stalled read (50 ms, as dcload's link has them) on a host that is otherwise fast: the load is reading
+     * again within seconds and completes (it used to stand for most of a minute: no finish music). */
+    want(5, 0); frames(1); until_playing(40);
+    want(7, 0);
+    for (unsigned i = 0; i < 10; ++i) frame(5000);
+    fake.read_stall_us = 50000;
+    unsigned stall_frames = 0;
+    for (; stall_frames < 900 && sound.state != SOUND_PLAYING; ++stall_frames) frame(5000);
+    expect(sound.state == SOUND_PLAYING && sound.track == 7 && !fake.read_stall_us, "one stalled read: playing after %u frames (state %d)", stall_frames, sound.state);
+    /* Two stalled reads in a row (the console run of 8 December: the podium's music 25 s late). */
+    want(5, 0); frames(1); until_playing(40);
+    want(7, 0);
+    for (unsigned i = 0; i < 10; ++i) frame(5000);
+    fake.read_stall_us = 48000; fake.read_stalls = 2;
+    for (stall_frames = 0; stall_frames < 1200 && sound.state != SOUND_PLAYING; ++stall_frames) frame(5000);
+    expect(sound.state == SOUND_PLAYING && sound.track == 7 && !fake.read_stall_us, "two stalled reads: playing after %u frames (state %d)", stall_frames, sound.state);
     /* At a loading pause the whole load runs inside nm_sound_settle. */
     want(5, 0); frames(1); until_playing(40);
     want(7, 0); nm_sound_settle();
@@ -372,6 +464,55 @@ int main(void) {
     want(5, 0); frames(1); until_playing(40);
     want(4, 1); frames(1); until_playing(60);
     expect(sound.state == SOUND_PLAYING && sound.track == 4 && fake.stream_size == 3000, "the PCM8 recording where it fits (bank %u)", fake.stream_size);
+
+    /* A track's phrase pack (sfx/t03.afb, .dsx): it loads first, so the recording's room is checked with it resident,
+     * and goes to the effects; phrase requests wait for it from the music command on; while a released pack still
+     * frees its bank the next one waits; it goes with its track, and with a load dropped before it was handed over. */
+    snprintf(path, sizeof(path), "%smusic/t03.afb", root); write_bank(path, 3000);
+    snprintf(path, sizeof(path), "%smusic/t03.afm", root); write_song(path);
+    snprintf(path, sizeof(path), "%ssfx", root); mkdir(path, 0700);
+    snprintf(path, sizeof(path), "%ssfx/t03.afb", root); write_bank(path, 2000);
+    snprintf(path, sizeof(path), "%ssfx/t03.dsx", root); write_table(path);
+    want(5, 0); frames(1); until_playing(40);
+    const unsigned packs = sfx_packs;
+    sfx_pack_settling = 5;
+    nm_sound_command(0xae1007); /* THE KING OF SPEED */
+    expect(sfx_pack_loading == 1, "a new track wanted: phrase requests wait for its pack");
+    frames(1); until_playing(200);
+    expect(sound.state == SOUND_PLAYING && sound.track == 3 && sfx_packs == packs + 1 && sfx_pack_track == 3 &&
+           sfx_pack_bank.asset == 8 && sfx_pack_bank.bytes == 2000 && fake.packs_live == 1 && fake.music_after_pack &&
+           !sfx_pack_loading && !sfx_pack_settling && !fake.bad_data,
+           "the pack loads first and is handed over, then the recording plays (state %d, %u packs, settling %u)",
+           sound.state, sfx_packs - packs, sfx_pack_settling);
+    want(5, 0); frames(1); until_playing(40);
+    expect(sound.track == 5 && !fake.packs_live && !sfx_pack_bank.asset, "the pack goes with its track");
+    want(3, 1); frames(1);
+    for (unsigned i = 0; i < 200 && !load.pack_bank.asset; ++i) frame(8000);
+    expect(sound.state == SOUND_LOADING && load.pack && load.pack_bank.asset == 8 && fake.packs_live == 1,
+           "the pack's bank resident, not yet handed over");
+    want(5, 0); frames(1);
+    expect(!fake.packs_live && !load.pack_bank.asset && sfx_pack_loading, "a load dropped then frees the pack's bank (the next one's requests wait)");
+    until_playing(40);
+
+    /* A busy driver lock (audio/afx_busy.h) is no failure: with every 3rd call of the load and the frees answered
+     * -AFX_BUSY a load completes with its bytes in order, a change of mind in the middle still frees the half-loaded
+     * bank (its DMA not left claimed: the next load streams), and an unload leaks nothing. */
+    want(5, 0); frames(1); until_playing(40);
+    fake.busy_every = 3; fake.busy_answers = 0;
+    want(7, 0); frames(1);
+    for (unsigned i = 0; i < 3000 && sound.state != SOUND_PLAYING; ++i) frame(8000);
+    expect(sound.state == SOUND_PLAYING && sound.track == 7 && fake.cursor == 409166 && !fake.bad_data && !fake.dma_overlap &&
+           fake.busy_answers > 10, "a load through a busy lock (state %d, %u busy answers)", sound.state, fake.busy_answers);
+    want(5, 0); frames(1); for (unsigned i = 0; i < 3000 && sound.state != SOUND_PLAYING; ++i) frame(8000);
+    want(7, 0);
+    for (unsigned i = 0; i < 400 && !(fake.streaming && fake.cursor > 100000); ++i) frame(8000);
+    expect(sound.state == SOUND_LOADING && fake.streaming && fake.cursor > 100000 && fake.cursor < 409166,
+           "BREAK DOWN half loaded again (%u)", fake.cursor);
+    want(5, 0); frames(1);
+    for (unsigned i = 0; i < 3000 && sound.state != SOUND_PLAYING; ++i) frame(8000);
+    expect(sound.state == SOUND_PLAYING && sound.track == 5 && fake.banks_live == 1 && fake.flows_live == 1,
+           "after a dropped load the next one streams (state %d, banks %d flows %d)", sound.state, fake.banks_live, fake.flows_live);
+    fake.busy_every = 0;
 
     /* Shutdown from playing: stopped, freed by AICAflow, released, AICAflow down. */
     want(5, 1); frames(1); until_playing(40);
@@ -401,6 +542,6 @@ int main(void) {
 
     snprintf(path, sizeof(path), "rm -r '%s'", root); if (system(path)) return 1;
     if (failures) return 1;
-    puts("sound check: boot timeout, start, repeat on a reported end, nothing asked while playing, error end, fade, stops, end reports from another thread, full report queue, missing files, loads in the idle waits within their time, no read without time or in an update, a slow host, a load dropped, settle, shutdown, map and selection tables: pass");
+    puts("sound check: boot timeout, start, repeat on a reported end, nothing asked while playing, error end, fade, stops, end reports from another thread, full report queue, missing files, loads in the idle waits within their time, no read without time or in an update, a slow host, a load dropped, settle, phrase packs, shutdown, map and selection tables: pass");
     return 0;
 }

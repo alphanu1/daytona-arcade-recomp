@@ -197,6 +197,32 @@ Music through AICAflow (since 15 October; effects and voices not yet: see
 "Sound"). Scenery and sky are back as build stages, see below. Stage 6 (the
 default) runs on hardware: see "Current state".
 
+## Splash at power-on (8 December; built, not yet run on hardware)
+
+`NATIVE_SPLASH=1` (default of a build that starts in the attract and is not a
+test build; `local.cfg.mk` lists them; 0 compiles and links nothing of it):
+AICAflow's splash screen (`driver/splash` at the pin, `include/boot_splash.h`,
+`code/boot_splash.c`) plays first. Start-up with it:
+
+1. `nm_sound_start`: AICAflow and its asset table; `nm_sfx_reserve`: the
+   effects' engine table and directory in the heap (sizes from `race.dsx`),
+   where `nm_sound_init` allocates them without the splash.
+2. As before, on the updater's thread: profile and capture pools, the scene
+   loader's thread, `drive.dnd`, the VMU's save.
+3. `nm_boot_splash`: the scene loader's job `practice_boot_load` (the attract's
+   2D layer, course 0's packs, the attract's first scene as the title preloads
+   it) runs in the idle waits of the splash's frames; the logo holds until it
+   is done. No AICAflow call in the job.
+4. After the splash: the PVR's fog registers and background colour restored,
+   one empty frame, `nm_sound_init` (the effects' bank and flows), then
+   `nm_attract_mode_start` as before (the advertisement music loads there).
+
+The heap's long-lived blocks keep their order; the advertisement's load (its
+staging and, with a phrase pack, that pack's directory) now follows the
+attract scene's, as in every later attract loop. To prove on hardware: the
+heap report after the attract's load against a `NATIVE_SPLASH=0` build, the
+sound after the splash, the black pause between splash and cinematic.
+
 ## Current state (16 October)
 
 Defaults (`platform/dreamcast-native/local.cfg.mk`; details in "Build and hardware"):

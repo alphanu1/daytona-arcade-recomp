@@ -772,15 +772,7 @@ endif
 else
 $(error NATIVE_LAYOUT must be 0 or 1)
 endif
-# NATIVE_SFX_VOICE_STREAM=1: the announcer's phrases streamed from ASSET_ROOT/sfx/voices.pak (audio/sfx.h; recipes
-#   build_sfx.sh --voices stream), one at a time beside the PCM8 race music: a worker thread (8 KiB stack), the
-#   pack's directory and one phrase buffer (the largest phrase, about 24 KB) on the heap. Without it, phrases play
-#   only when the race bank holds them (build_sfx.sh --voices resident, beside the race music in ADPCM).
-ifeq ($(NATIVE_SFX_VOICE_STREAM),1)
-ENJ_BASENAME := $(ENJ_BASENAME)-voices
-ENJ_CFLAGS += -DNM_SFX_VOICE_STREAM=1
-endif
-# File reads of the sound (the music's loads, the streamed phrases) in enDjinn's idle wait for the PVR
+# File reads of the sound (the music's loads with their phrase packs) in enDjinn's idle wait for the PVR
 # (code/audio/idle_wait.c __wrap_pvr_wait_ready).
 ENJ_LDFLAGS += -Wl,--wrap=pvr_wait_ready
 # A scene's load in the frames of the screen before it (code/scene_loader.c, scene_loader.h): its job's file calls
@@ -1101,6 +1093,37 @@ endif
 AICAFLOW_LIB := $(AICAFLOW_ROOT)/driver/sh4/libaicaflow_host.a
 ENJ_CFLAGS += -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include \
               -I$(AICAFLOW_ROOT)/driver/sh4/include --embed-dir=$(AICAFLOW_ROOT)/firmware
+# NATIVE_SPLASH=1: the AICAflow splash at power-on (include/boot_splash.h): AICAflow's logo and its sound, while the
+#   attract's first scene loads in the splash's frames (the scene loader); the game's own sound loads after it. START
+#   or A skips it once the load is done. Its library, AICAflow's driver/splash, is built in the AICAflow checkout as
+#   AICAFLOW_LIB is (Makefile) and linked before it.
+#   Default 1 for a game build: one that starts in the attract (no AUTO_START, or AUTO_START=attract) and is not one
+#   of the timed or scripted test builds. Default 0 for those, which start as they did before the splash existed:
+#   AUTO_START into a race, NATIVE_RACE_SCRIPT, NATIVE_DRIVING_TEST, NATIVE_ATTRACT_LOOPS, NATIVE_PAD_MONKEY=1,
+#   NATIVE_PODIUM_TEST, NATIVE_SOUND_TEST, NATIVE_SOUND=0, a RACE_TICK_LIMIT other than 0, and ENJ_FSAA=1 (the splash
+#   draws at vid_mode's width). NATIVE_SPLASH=1 on one that starts in the attract is allowed (with NATIVE_SOUND=0 the
+#   splash is silent). With 0 nothing of the splash is compiled or linked.
+#   ELF suffix where the value is not the build's default: -splash, -nosplash.
+NATIVE_SPLASH_DEFAULT := $(if $(strip $(filter-out attract,$(AUTO_START)) $(NATIVE_RACE_SCRIPT) $(NATIVE_DRIVING_TEST) \
+  $(NATIVE_ATTRACT_LOOPS) $(filter 1,$(NATIVE_PAD_MONKEY)) $(NATIVE_PODIUM_TEST) $(NATIVE_SOUND_TEST) \
+  $(filter 0,$(NATIVE_SOUND)) $(filter-out 0,$(RACE_TICK_LIMIT)) $(filter 1,$(ENJ_FSAA))),0,1)
+NATIVE_SPLASH ?= $(NATIVE_SPLASH_DEFAULT)
+ifeq ($(NATIVE_SPLASH),1)
+ifneq ($(strip $(filter-out attract,$(AUTO_START)) $(NATIVE_RACE_SCRIPT) $(NATIVE_DRIVING_TEST) $(NATIVE_SOUND_TEST) $(filter 1,$(ENJ_FSAA))),)
+$(error NATIVE_SPLASH=1 needs a build that starts in the attract with the game's sound: not AUTO_START into a race, NATIVE_RACE_SCRIPT, NATIVE_DRIVING_TEST, NATIVE_SOUND_TEST or ENJ_FSAA=1)
+endif
+ifeq ($(wildcard $(AICAFLOW_ROOT)/driver/splash/Makefile),)
+$(error No splash library in the AICAflow at $(AICAFLOW_ROOT) (driver/splash): NATIVE_SPLASH=1 needs the pinned commit, platform/dreamcast-native/scripts/fetch_aicaflow.sh)
+endif
+AICAFLOW_SPLASH_LIB := $(AICAFLOW_ROOT)/driver/splash/libaicaflow_splash.a
+ENJ_CFLAGS += -DNM_SPLASH -I$(AICAFLOW_ROOT)/driver/splash/include
+ENJ_LDLIBS += $(AICAFLOW_SPLASH_LIB)
+else ifneq ($(NATIVE_SPLASH),0)
+$(error NATIVE_SPLASH must be 0 or 1)
+endif
+ifneq ($(NATIVE_SPLASH),$(NATIVE_SPLASH_DEFAULT))
+ENJ_BASENAME := $(ENJ_BASENAME)-$(if $(filter 0,$(NATIVE_SPLASH)),no)splash
+endif
 ENJ_LDLIBS += $(AICAFLOW_LIB)
 ENJ_LDFLAGS += -Wl,--wrap=snd_init -Wl,--wrap=snd_shutdown
 # NATIVE_SOUND=0: the same ELF without starting AICAflow (silent; suffix -nosound): an A/B of the sound work.

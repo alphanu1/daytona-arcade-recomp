@@ -283,7 +283,7 @@ static int left_podium; /* a podium scene ran: its cars are the pool's first ent
  * last four instances, tools/append_player_parts.py), as practice_player_bind reads them. */
 static FILE *parts_out;
 /* --sound: every sound command of a race tick in code/practice.c's order, keyed by reference frame. */
-static FILE *sound_out,*hints_out;
+static FILE *sound_out;
 static long sound_frame,sound_tick;
 static void sound(uint32_t command) {
     if(sound_out && command) fprintf(sound_out,"frame=%ld tick=%ld cmd=%06" PRIx32 "\n",sound_frame,sound_tick,command);
@@ -525,7 +525,7 @@ int main(int argc,char **argv) {
      *                             the start time and every checkpoint award. Every row of the reference
      *                             must show it (m2segment --nvram with tools/settings_eeprom.py).
      *                             Default: production normal, reference/seeded the trace's own. */
-    const char *script_header=NULL,*checkpoint_file=NULL,*hud_file=NULL,*parts_file=NULL,*effects_file=NULL,*sound_file=NULL,*hints_file=NULL;
+    const char *script_header=NULL,*checkpoint_file=NULL,*hud_file=NULL,*parts_file=NULL,*effects_file=NULL,*sound_file=NULL;
     const char *clock_file=NULL;
     const char *frontend_file=NULL;
     long wheel_phase=-1,leading_lap=0,poke_row=-1;uint32_t poke_speed=0;int transmission_option=-1,difficulty_option=-1;
@@ -538,7 +538,6 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[argc-2],"--parts")) parts_file=argv[argc-1];
         else if(!strcmp(argv[argc-2],"--effects")) effects_file=argv[argc-1];
         else if(!strcmp(argv[argc-2],"--sound")) sound_file=argv[argc-1];
-        else if(!strcmp(argv[argc-2],"--hints")) hints_file=argv[argc-1];
         else if(!strcmp(argv[argc-2],"--clock")) clock_file=argv[argc-1];
         else if(!strcmp(argv[argc-2],"--wheel-phase")) wheel_phase=strtol(argv[argc-1],NULL,0)&0xffff;
         else if(!strcmp(argv[argc-2],"--start-lap")) leading_lap=strtol(argv[argc-1],NULL,0);
@@ -723,9 +722,6 @@ int main(int argc,char **argv) {
     }
 
     race_sound=NM_RACE_SOUND_BOOT;
-    if(hints_file && !(hints_out=fopen(hints_file,"wx"))) {
-        fprintf(stderr,"cannot create new hints file %s\n",hints_file);return 2;
-    }
     if(sound_file && !(sound_out=fopen(sound_file,"wx"))) {
         fprintf(stderr,"cannot create new sound file %s\n",sound_file);return 2;
     }
@@ -885,16 +881,6 @@ int main(int argc,char **argv) {
                 (unsigned)race.shared.updating);status=1;break;
         }
         if(drive_on) nm_drive_run_to(&drive,drive_out,race.counter_base+(uint32_t)tick); /* 1abbc, after the chain */
-        if(hints_out) { /* The streamed phrases' prefetch hints of this tick (code/audio/race_sound.c). */
-            uint32_t keys[8];
-            const unsigned n=nm_race_sound_hints(road.awards,race.award.counter,
-                nm_race_announcement_rows+nm_race_announcement_offsets[race.course],
-                nm_race_announcement_counts[race.course],nm_race_announcement_ranks,nm_race_intent_rows,nm_race_intent_alternate[race.course],
-                race.announcement_cursor,race.cars[0].rank,race.award.remaining,race.shared.clock,keys);
-            fprintf(hints_out,"frame=%ld",(long)r->frame);
-            for(unsigned i=0;i<n;++i) fprintf(hints_out," %06lx",(unsigned long)keys[i]);
-            fputc('\n',hints_out);
-        }
         sound(countdown);
         if(race.active_phase==22 && race.phase==22 && race.shared.clock!=clock_before)
             sound(nm_race_sound_beep(&beep,race.shared.flags,race.award.remaining));
@@ -1163,7 +1149,6 @@ int main(int argc,char **argv) {
     if(hud_out && fclose(hud_out)) { fputs("cannot write native HUD rows\n",stderr);return 2; }
     if(parts_out && fclose(parts_out)) { fputs("cannot write native part lists\n",stderr);return 2; }
     if(sound_out && fclose(sound_out)) { fputs("cannot write native sound commands\n",stderr);return 2; }
-    if(hints_out && fclose(hints_out)) { fputs("cannot write the hints\n",stderr);return 2; }
     if(effects_out && fclose(effects_out)) { fputs("cannot write native car effects\n",stderr);return 2; }
     if(clock_out && fclose(clock_out)) { fputs("cannot write the clock rows\n",stderr);return 2; }
     if(fclose(out) || failed) { fputs("cannot write native trace\n",stderr);return 2; }

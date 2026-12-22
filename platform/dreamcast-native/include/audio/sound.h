@@ -26,6 +26,13 @@
 
 /* Starts AICAflow with its firmware; asset_root ends in '/'. 0: silent from here on. */
 int nm_sound_init(const char *asset_root);
+#ifdef NM_SPLASH
+/* make NATIVE_SPLASH=1 (include/boot_splash.h): the first part of nm_sound_init alone, before the splash: AICAflow
+ * with its firmware and its asset table reserved, nothing of the game's loaded, so the splash has AICAflow to
+ * itself. nm_sound_init, after the splash, does the rest; until then every other call here does nothing.
+ * 0: AICAflow did not start (reported; make NATIVE_SOUND=0 likewise): the splash and the game stay silent. */
+int nm_sound_start(void);
+#endif
 /* One packed command, status byte in bits 23..16 (e.g. 0xae1005). */
 void nm_sound_command(uint32_t command);
 /* Once per updater call, in every mode, at its start. */

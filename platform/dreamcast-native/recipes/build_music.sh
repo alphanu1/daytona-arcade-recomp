@@ -1,5 +1,6 @@
 #!/usr/bin/env zsh
-# Convert the Daytona USA soundtrack into AICAflow assets: one AFB sample bank and one AFX control flow per track.
+# Convert the Daytona USA soundtrack into AICAflow assets: one AFB sample bank and one AFX control flow per track,
+# except the race pieces t03, t04 and t05, which are AFM songs (recipes/music.afbm).
 #
 #   zsh platform/dreamcast-native/recipes/build_music.sh ARCHIVE OUTDIR [--adpcm] [--gain-db DB] [--aicaflow DIR]
 #
@@ -21,7 +22,8 @@
 #   OUTDIR/music/tNN.afx     AICA control flow of track NN (01..45, the archive's numbering), bound to tNN.afb
 #   OUTDIR/music/tNN.afb     its sample bank
 #   OUTDIR/music/tNN.afc     seek checkpoints (SH4 RAM only); tNN.afv: visualisation data for tools, not the game
-#   OUTDIR/music/tracks.tsv  track, stem, title, sample coding, AFX and AFB bytes
+#   OUTDIR/music/tNN.afm     instead of the three above for a song of recipes/music.afbm (t03-t05; firmware ABI 14)
+#   OUTDIR/music/tracks.tsv  track, stem, title, sample coding, AFX (or AFM) and AFB bytes
 #   OUTDIR/outputs.sha256    sha256 of every file in music/; compared with recipes/music-expected.sha256 at the end
 emulate -L zsh
 setopt err_exit pipe_fail no_unset
@@ -33,6 +35,10 @@ RC=${SELF:h}
 REPO=${RC:h:h:h}
 ARCHIVE_SHA256=ac086fd5a246a9cfc125374dd43084d35e0d79dd7ef837b0bdf04784035234a2
 TRACKS=45
+# recipes/music.afbm says how each track is converted (afx_vgm --map): the race pieces t03-t05 are AICAflow songs
+# whose part A is stored once (101,568, 51,762 and 73,977 bytes less control than the recordings' flows), and
+# every bank is trimmed to the sample frames its notes read.
+MAP=$RC/music.afbm
 
 usage() { sed -n '2,25p' $SELF | sed 's/^# \{0,1\}//'; exit 2; }
 (( $# >= 2 )) || usage
@@ -67,7 +73,7 @@ unzip -q -j $ARCHIVE '*.vgz' -d $OUT/work/vgz
 sources=($OUT/work/vgz/*.vgz(N))
 (( ${#sources} == TRACKS )) || { print -u2 -r -- "expected $TRACKS VGZ files in the archive, found ${#sources}"; exit 1; }
 
-opts=(); (( ADPCM )) && opts+=(--adpcm); [[ -n $GAIN ]] && opts+=(--gain-db $GAIN)
+opts=(--map $MAP); (( ADPCM )) && opts+=(--adpcm); [[ -n $GAIN ]] && opts+=(--gain-db $GAIN)
 coding=pcm8; (( ADPCM )) && coding=adpcm
 print -r -- "-- converting $TRACKS tracks ($coding${GAIN:+, gain $GAIN dB})"
 print -r -- $'track\tstem\ttitle\tcoding\tafx_bytes\tafb_bytes' > $OUT/music/tracks.tsv
@@ -75,10 +81,12 @@ for src in $sources; do
   name=${src:t:r}; num=${name%% *}; title=${name#* }
   [[ $num == <01-99> && ${#num} == 2 ]] || { print -u2 -r -- "unexpected archive member ${src:t}"; exit 1; }
   stem=t$num
-  [[ ! -e $OUT/music/$stem.afx ]] || { print -u2 -r -- "two archive members numbered $num"; exit 1; }
-  $VGM $src $OUT/music/$stem.afx $opts >> $OUT/logs/convert.log
-  $VALIDATE $OUT/music/$stem.afx >> $OUT/logs/convert.log
-  print -r -- "$num"$'\t'"$stem"$'\t'"$title"$'\t'"$coding"$'\t'"$(zstat +size $OUT/music/$stem.afx)"$'\t'"$(zstat +size $OUT/music/$stem.afb)" >> $OUT/music/tracks.tsv
+  [[ ! -e $OUT/music/$stem.afb ]] || { print -u2 -r -- "two archive members numbered $num"; exit 1; }
+  flow=$OUT/music/$stem.afx
+  grep -q "^order[[:space:]][[:space:]]*${stem}[[:space:]]" $MAP && flow=$OUT/music/$stem.afm  # a song (music.afbm)
+  $VGM $src $flow $opts >> $OUT/logs/convert.log
+  $VALIDATE $flow >> $OUT/logs/convert.log
+  print -r -- "$num"$'\t'"$stem"$'\t'"$title"$'\t'"$coding"$'\t'"$(zstat +size $flow)"$'\t'"$(zstat +size $OUT/music/$stem.afb)" >> $OUT/music/tracks.tsv
 done
 rm -rf $OUT/work
 
