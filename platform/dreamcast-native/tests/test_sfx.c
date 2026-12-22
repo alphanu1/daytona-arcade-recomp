@@ -389,14 +389,46 @@ int main(int argc, char **argv) {
         expect(fake.activations == a0 + 3 && sfx.stats.pack_starts == before.pack_starts + 3, "its phrases start at once");
         nm_sfx_command(0xae2109);
         expect(fake.activations == a0 + 4 && sfx.stats.pack_starts == before.pack_starts + 3, "the race bank's own still do");
-        /* The track goes: a phrase still sounding stops, the flows go after it, then the bank. */
+        /* The track goes while a phrase sounds: the phrase plays on and holds the bank; a load that needs the room
+         * cuts it. */
+        {
+            const unsigned stops = fake.stops;
+            frame(); nm_sfx_pack_retire();
+            expect(!sfx.pack && fake.stops == stops && nm_sfx_pack_settling() && fake.released_bank == 3001,
+                   "retired: its phrases play on (%u stops), its bank waits for them", fake.stops - stops);
+            nm_sfx_command(0xae2114);
+            expect(sfx.stats.missing == before.missing + 5, "a retired pack starts no phrase");
+            nm_sfx_pack_cut();
+            expect(fake.stops > stops && nm_sfx_pack_settling(), "cut: they stop");
+            frame();
+            expect(!nm_sfx_pack_settling() && fake.flows_live == flows && !fake.released_bank, "they have gone: the bank too");
+            ++fake.banks_live;
+            expect(nm_sfx_pack(3, &(afx_bank_t){3001, {0x5151, 0x5252}, 512}, d, size), "the pack again");
+            nm_sfx_command(0xae2114);
+        }
+        /* Retired and never asked for its room: the phrase has five seconds of updates, then it is cut. */
+        {
+            const unsigned stops = fake.stops, cuts = sfx.stats.pack_cuts, age = fake_age;
+            fake_age = 100000; /* a phrase that would sound for ever */
+            frame(); nm_sfx_pack_retire();
+            for (unsigned i = 0; i + 1 < SFX_PACK_GRACE; ++i) { frame(); nm_sfx_update(); }
+            expect(fake.stops == stops && nm_sfx_pack_settling(), "in its grace the phrase plays on (%u stops)", fake.stops - stops);
+            frame(); nm_sfx_update(); frame(); nm_sfx_update();
+            fake_age = age;
+            expect(fake.stops > stops && sfx.stats.pack_cuts == cuts + 1 && !nm_sfx_pack_settling() && sfx.stats.pack_hold >= SFX_PACK_GRACE,
+                   "the grace over: cut, and the room is back (%u stops, held %u updates)", fake.stops - stops, sfx.stats.pack_hold);
+            ++fake.banks_live;
+            expect(nm_sfx_pack(3, &(afx_bank_t){3001, {0x5151, 0x5252}, 512}, d, size), "the pack a third time");
+            nm_sfx_command(0xae2114);
+        }
+        /* The pack goes at once: a phrase still sounding stops, the flows go after it, then the bank. */
         frame(); nm_sfx_pack_release();
         expect(!sfx.pack && fake.stops > 0 && nm_sfx_pack_settling() && fake.released_bank == 3001,
                "released: its phrases stop, its bank waits for them");
         frame();
         expect(!nm_sfx_pack_settling() && fake.flows_live == flows && !fake.released_bank, "they have gone: the bank too");
         nm_sfx_command(0xae2114);
-        expect(sfx.stats.missing == before.missing + 5, "without the pack its phrase has no flow again");
+        expect(sfx.stats.missing == before.missing + 6, "without the pack its phrase has no flow again");
         /* A pack for another bank: refused, its bank released. */
         ++fake.banks_live;
         const int banks = fake.banks_live;

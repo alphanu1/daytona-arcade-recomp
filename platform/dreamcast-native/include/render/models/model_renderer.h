@@ -63,6 +63,11 @@ int nm_render_far_direct_attach(nm_fd_pack_t *pack);
  * cells the window draws (a bit a cell) and the scenery's camera instance (its matrix, focus, viewport and centre are
  * the far blocks'). A frame without it draws none. */
 void nm_render_far_direct_frame(const float camera[3],const uint32_t window[8],const nm_instance_t *eye,unsigned section); /* section: nm_fd_section of the camera (the scene found it for its far objects) */
+#ifdef NM_DIAG_FAR_OFF_FROM
+/* make NATIVE_DIAG_FAR_OFF: the far direct counts of the scene so far: frames with a far frame, those drawing blocks,
+ * blocks, TA vertices, frames without a far frame (the report's figures, render only). */
+void nm_render_far_direct_counts(unsigned long out[5]);
+#endif
 #endif
 /* Borrowed car-part boundaries, count+1 entries. Player is its detail-order
  * ordinal (count means none); opponents share one callback per list. Player

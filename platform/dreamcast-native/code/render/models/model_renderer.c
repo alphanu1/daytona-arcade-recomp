@@ -1410,6 +1410,12 @@ void nm_render_world_spans(nm_ws_pack_t *pack) { sq_ws_pending=pack; }
 #if NM_FAR_DIRECT
 int nm_render_far_direct_attach(nm_fd_pack_t *pack) { return sq_fd_attach(pack); }
 void nm_render_far_direct_frame(const float camera[3],const uint32_t window[8],const nm_instance_t *eye,unsigned section) { sq_fd_set_frame(camera,window,eye,section); }
+#ifdef NM_DIAG_FAR_OFF_FROM
+void nm_render_far_direct_counts(unsigned long out[5]) {
+    out[0]=sq_fd_stats.frames; out[1]=sq_fd_stats.drawn_frames; out[2]=(unsigned long)sq_fd_stats.blocks;
+    out[3]=(unsigned long)sq_fd_stats.vertices; out[4]=sq_fd_off_frames;
+}
+#endif
 #endif
 
 /* Vertices whose u,v the scene rewrites while it runs (window reflections).

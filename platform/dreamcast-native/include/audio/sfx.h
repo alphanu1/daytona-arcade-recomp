@@ -37,6 +37,9 @@ typedef struct {
     unsigned pack_flows;   /* flows of the last pack */
     unsigned pack_starts;  /* phrases started from the packs */
     unsigned held_starts;  /* of those, requested while their pack loaded */
+    unsigned pack_cuts;    /* times a pack's phrases were stopped (release, a load's need, the grace over) */
+    unsigned pack_hold;    /* longest a retired pack held its AICA RAM, in updates */
+    unsigned pack_free;    /* longest from a cut (or the retirement, when nothing was cut) to the RAM being back, in updates */
 } nm_sfx_stats_t;
 
 /* After afx_init. asset_root ends in '/'. 0: no effects (reported); the music is unaffected. */
@@ -59,12 +62,17 @@ const nm_sfx_stats_t *nm_sfx_stats(void);
  * bytes; the caller frees it). Takes the bank either way; an earlier pack is released first. 1: its phrases play
  * from now on. */
 int nm_sfx_pack(unsigned track, const afx_bank_t *bank, const unsigned char *dsx, uint32_t size);
-/* The pack goes (with its track): its phrases still sounding stop, its flows and bank are released. */
+/* The pack goes at once: its phrases still sounding stop, its flows and bank are released. */
 void nm_sfx_pack_release(void);
+/* The pack goes with its track: its flows and bank are released, a phrase still sounding plays to its end and
+ * holds the pack's AICA RAM until then (nm_sfx_pack_settling), at most five seconds of updates: then it is cut. */
+void nm_sfx_pack_retire(void);
+/* The phrases of the pack still sounding stop: a load that needs a retired pack's room takes it. */
+void nm_sfx_pack_cut(void);
 /* sound.c: 1 while a track loads, 0 when it is resident or dropped. Meanwhile up to four requests without a flow
  * wait for its pack (the original asks for a scene's first phrase with its music): they start when it arrives. */
 void nm_sfx_pack_loading(int on);
-/* 1 while a released pack's bank still takes AICA RAM (a phrase stopping): a load waits for the room. */
+/* 1 while a released pack's bank still takes AICA RAM (a phrase sounding or stopping): a load waits for the room. */
 int nm_sfx_pack_settling(void);
 
 #endif

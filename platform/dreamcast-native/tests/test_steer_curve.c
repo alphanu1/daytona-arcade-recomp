@@ -6,6 +6,7 @@
 #include "vehicle.h"
 #include <assert.h>
 #include <stdio.h>
+#include <math.h>
 
 static int32_t steer_of(const uint8_t table[256], int joyx) {
     return nm_controls_decode(nm_steer_table_adc(table,(int8_t)joyx),56,56,0,0).steer;
@@ -56,6 +57,16 @@ int main(void) {
     static const int deadzones[]={0,1,5,12,15,20,64,126};
     for(unsigned e=0;e<sizeof exponents/sizeof *exponents;++e)
         for(unsigned d=0;d<sizeof deadzones/sizeof *deadzones;++d) check(exponents[e],deadzones[d]);
+    /* The debug menu's grid (code/debug_menu.c): curve 1.0..4.0 in 0.1 steps as the float row holds it, snapped to
+     * tenths as on its close, and every dead zone 0..40; the power-on values give the build's table byte for byte. */
+    for(int k=0;k<=30;++k) {
+        const float curve=roundf((1.0f+0.1f*(float)k)*10.0f)/10.0f;
+        for(int d=0;d<=40;++d) check((double)curve,d);
+    }
+    uint8_t built[256],menu[256];
+    nm_steer_table_build(built,NM_STEER_CURVE,NM_STEER_DEADZONE);
+    nm_steer_table_build(menu,(double)(float)NM_STEER_CURVE,NM_STEER_DEADZONE);
+    for(int i=0;i<256;++i) assert(built[i]==menu[i]);
     /* Out-of-range arguments are clamped, never a table without full lock. */
     uint8_t odd[256];
     nm_steer_table_build(odd,0.0,-3); assert(odd[0]==48 && odd[255]==208 && odd[128]==128);

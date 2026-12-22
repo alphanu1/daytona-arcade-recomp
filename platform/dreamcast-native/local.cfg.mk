@@ -1093,10 +1093,12 @@ endif
 AICAFLOW_LIB := $(AICAFLOW_ROOT)/driver/sh4/libaicaflow_host.a
 ENJ_CFLAGS += -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include \
               -I$(AICAFLOW_ROOT)/driver/sh4/include --embed-dir=$(AICAFLOW_ROOT)/firmware
-# NATIVE_SPLASH=1: the AICAflow splash at power-on (include/boot_splash.h): AICAflow's logo and its sound, while the
-#   attract's first scene loads in the splash's frames (the scene loader); the game's own sound loads after it. START
-#   or A skips it once the load is done. Its library, AICAflow's driver/splash, is built in the AICAflow checkout as
-#   AICAFLOW_LIB is (Makefile) and linked before it.
+# NATIVE_SPLASH=1: the splashes at power-on (include/boot_splash.h): enDjinn's lamp engine with its AICAflow sound,
+#   then AICAflow's logo and its sound, while the attract's first scene loads in the splashes' frames (the scene
+#   loader); the game's own sound loads after them. START or A skips each once the load is done. AICAflow's splash
+#   library, driver/splash, is built in the AICAflow checkout as AICAFLOW_LIB is (Makefile) and linked before it;
+#   enDjinn's sound for its splash (addons/aicaflow) is built in through ENJ_AICAFLOW_DIR, this AICAFLOW_ROOT, which
+#   also links AICAFLOW_LIB (enDjinn's base_link.mk): it is not added here a second time.
 #   Default 1 for a game build: one that starts in the attract (no AUTO_START, or AUTO_START=attract) and is not one
 #   of the timed or scripted test builds. Default 0 for those, which start as they did before the splash existed:
 #   AUTO_START into a race, NATIVE_RACE_SCRIPT, NATIVE_DRIVING_TEST, NATIVE_ATTRACT_LOOPS, NATIVE_PAD_MONKEY=1,
@@ -1118,13 +1120,18 @@ endif
 AICAFLOW_SPLASH_LIB := $(AICAFLOW_ROOT)/driver/splash/libaicaflow_splash.a
 ENJ_CFLAGS += -DNM_SPLASH -I$(AICAFLOW_ROOT)/driver/splash/include
 ENJ_LDLIBS += $(AICAFLOW_SPLASH_LIB)
+ENJ_AICAFLOW_DIR := $(AICAFLOW_ROOT)
 else ifneq ($(NATIVE_SPLASH),0)
 $(error NATIVE_SPLASH must be 0 or 1)
+else
+ENJ_AICAFLOW_DIR :=
 endif
 ifneq ($(NATIVE_SPLASH),$(NATIVE_SPLASH_DEFAULT))
 ENJ_BASENAME := $(ENJ_BASENAME)-$(if $(filter 0,$(NATIVE_SPLASH)),no)splash
 endif
+ifeq ($(ENJ_AICAFLOW_DIR),)
 ENJ_LDLIBS += $(AICAFLOW_LIB)
+endif
 ENJ_LDFLAGS += -Wl,--wrap=snd_init -Wl,--wrap=snd_shutdown
 # NATIVE_SOUND=0: the same ELF without starting AICAflow (silent; suffix -nosound): an A/B of the sound work.
 ifeq ($(NATIVE_SOUND),0)
@@ -1238,6 +1245,60 @@ endif
 NATIVE_LAYOUT_CONFIG ?= config/hot_layout_fardirect.tsv
 else ifneq ($(NATIVE_FAR_DIRECT),0)
 $(error NATIVE_FAR_DIRECT must be 0 or 1)
+endif
+# NATIVE_DIAG_FAR_OFF=FROM,TO (diagnostic, needs NATIVE_FAR_DIRECT=1): the draw distance Arcade from race tick FROM to TO
+# (render/scene/draw_distance.h; code/render/scene/practice.c switches it as the debug menu would), and a line per switch with
+# what far direct drew before it. Render only: the race's checkpoints stay those of the build without it. ELF suffix
+# -faroffFROM-TO.
+ifdef NATIVE_DIAG_FAR_OFF
+ifneq ($(NATIVE_FAR_DIRECT),1)
+$(error NATIVE_DIAG_FAR_OFF needs NATIVE_FAR_DIRECT=1)
+endif
+NM_COMMA := ,
+NM_FAR_OFF_TICKS := $(subst $(NM_COMMA), ,$(NATIVE_DIAG_FAR_OFF))
+ifneq ($(words $(NM_FAR_OFF_TICKS)),2)
+$(error NATIVE_DIAG_FAR_OFF must be FROM,TO in race ticks)
+endif
+ENJ_CFLAGS += -DNM_DIAG_FAR_OFF_FROM=$(word 1,$(NM_FAR_OFF_TICKS))u -DNM_DIAG_FAR_OFF_TO=$(word 2,$(NM_FAR_OFF_TICKS))u
+ENJ_BASENAME := $(ENJ_BASENAME)-faroff$(word 1,$(NM_FAR_OFF_TICKS))-$(word 2,$(NM_FAR_OFF_TICKS))
+endif
+# NATIVE_DEBUG_MENU=1 (default; 0 builds without it): enDjinn's debug menu (enDjinn/enj_debug_menu.h, enDjinn 81cde40 or
+# later; code/debug_menu.c). Hold both triggers, then Down + X + Y, in the race, the attract or the V.R. demo: the scene
+# holds its frame behind the menu until it closes (every button and trigger released). Its rows: Restart race (in the
+# race, before its results), Race on Beginner/Advanced/Expert (the race, the attract, the V.R. demo: a cold race start
+# there, include/debug_menu.h), the draw distance, Arcade or Enhanced (render/scene/draw_distance.h, with
+# NATIVE_FAR_DIRECT=1), and the steering rows. Never opened, it changes nothing of the game.
+# ENJ_DEBUG_MENU only for 1: enDjinn versions that test it with ifdef take 0 for on. The setting rebuilds enDjinn's
+# objects when it changes (Makefile). ELF suffix -nodebugmenu when 0.
+ifdef NATIVE_TRANSFER_BENCH
+NATIVE_DEBUG_MENU ?= 0
+endif
+NATIVE_DEBUG_MENU ?= 1
+ifeq ($(NATIVE_DEBUG_MENU),1)
+ENJ_DEBUG_MENU := 1
+ENJ_CFLAGS += -DNM_DEBUG_MENU=1
+else ifeq ($(NATIVE_DEBUG_MENU),0)
+ENJ_BASENAME := $(ENJ_BASENAME)-nodebugmenu
+else
+$(error NATIVE_DEBUG_MENU must be 0 or 1)
+endif
+# NATIVE_DIAG_MENU_RACE=TICK,COURSE (diagnostic, needs NATIVE_DEBUG_MENU=1): once, when the first scene the menu could open
+# over (the race of AUTO_START=1, the attract of AUTO_START=attract) reaches its tick TICK, the race the menu's rows ask
+# for (code/practice.c practice_menu_take): COURSE 0, 1 or 2 that course (0 Beginner, 1 Expert, 2 Advanced), r the
+# restart. A checkpoint build then prints the rows of that race alone. ELF suffix -menuraceTICK-COURSE.
+ifdef NATIVE_DIAG_MENU_RACE
+ifneq ($(NATIVE_DEBUG_MENU),1)
+$(error NATIVE_DIAG_MENU_RACE needs NATIVE_DEBUG_MENU=1)
+endif
+NM_COMMA := ,
+NM_MENU_RACE := $(subst $(NM_COMMA), ,$(NATIVE_DIAG_MENU_RACE))
+ifneq ($(words $(NM_MENU_RACE)),2)
+$(error NATIVE_DIAG_MENU_RACE must be TICK,COURSE)
+endif
+$(if $(filter 0 1 2 r,$(word 2,$(NM_MENU_RACE))),,$(error NATIVE_DIAG_MENU_RACE: COURSE must be 0, 1, 2 or r))
+ENJ_CFLAGS += -DNM_DIAG_MENU_RACE_TICK=$(word 1,$(NM_MENU_RACE))u \
+    -DNM_DIAG_MENU_RACE_COURSE=$(if $(filter r,$(word 2,$(NM_MENU_RACE))),-1,$(word 2,$(NM_MENU_RACE)))
+ENJ_BASENAME := $(ENJ_BASENAME)-menurace$(word 1,$(NM_MENU_RACE))-$(word 2,$(NM_MENU_RACE))
 endif
 # NATIVE_WORLD_SPANS=1 (default 0): render-only; the window's cell meshes drawn from courseN-world.dws
 # (tools/world_spans.py, include/world_spans.h) by the far direct writers: no batch, point cache, face queue or stream

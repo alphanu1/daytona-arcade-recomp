@@ -3404,3 +3404,14 @@ c7eb7ff21f599fdaa9ba6250673238ec0121a623f08ea1aa5d41ac9c4532218f  assets-ssfar4f
 # tNN.afx, also in music/adpcm/ for t04 and t05); every bank is trimmed to the frames its notes read (recipes/music.afbm
 # trim) and t03's bank holds its ADPCM samples (coding lines). 797 rows changed, 41 added (.afm), 41 removed (.afx); every
 # other row identical (not built: the rows of the variants ssfar4d and ssfar4bf3, given the music of the built sets).
+# 22 December 2026 (world spans and far direct: the game build's render-only files, assets-ssfar4f only; build/wsr/run2,
+# a run from the ROM and the music pack, --music --elf, numpy 2.4.2): world.dws, course1-world.dws, course2-world.dws
+# (tools/world_spans.py) and far.dfd, course1-far.dfd, course2-far.dfd (tools/far_poses.c, far_visibility.c,
+# far_blocks.py, far_direct.py), byte for byte the console-tested files of 28 November and 3 December. 6 rows added;
+# every other row identical (2737; not built: the rows of the variants ssfar4d and ssfar4bf3).
+3dfd7ebc97dc56ea9a8e60d6ca212818552d19bf13d07add3f37924705fa752b  assets-ssfar4f/far.dfd
+9860a0e605cba2c5fce3a81768ba213f64548b699ac7bf75e88df6a4eefb15d3  assets-ssfar4f/course1-far.dfd
+91f5f5dcde63ba0a00586d096099a59868b5977b23b2271d11c191eea1a459cb  assets-ssfar4f/course2-far.dfd
+aeade3e0e97fb87fd12c134bfb49a3d24d7a85f6f1bced7f8a6a502c00a82193  assets-ssfar4f/world.dws
+8a4714dc521513b950c5e2d9f81f76378dde3fd6793ebbcd5adc3fd0e55f519b  assets-ssfar4f/course1-world.dws
+009f06299284c6883d9ffafad87d9377ce9bf9c7ca548495260e1d5a12e913a9  assets-ssfar4f/course2-world.dws

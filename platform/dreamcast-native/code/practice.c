@@ -30,6 +30,7 @@ static uint8_t practice_steer_table[256]; /* the pad's stick to the wheel's ADC 
 #include "gameplay/select_mode.h"
 #include "frontend.h"
 #include "nm_mem.h"
+#include "debug_menu.h"
 /* The records live in the game's save state (include/game_save.h: the original's three backup-RAM tables, their
  * defaults over erased RAM, the VMU), outside race_scene, so session resets do not erase achieved records. The
  * race's table is its course's (practice.course; 23b544[501460] names table N for slot N). */
@@ -100,6 +101,18 @@ static int practice_credit_pending;
  * stores its cars, each scene's start reads it. */
 static nm_entity_pool_t practice_pool;
 static int practice_demo_start(void);
+#ifdef NM_DEBUG_MENU
+/* The debug menu's race (restart or another course, include/debug_menu.h): asked for while the menu is open, taken by
+ * the scene's next updater once the menu's mode is gone. 1 when it took it (the updater returns). */
+static int practice_menu_request;
+static __attribute__((noinline)) int practice_menu_take(void);
+#ifdef NM_DIAG_MENU_RACE_TICK
+static void practice_diag_menu_race(void);
+#define PRACTICE_DIAG_MENU_RACE() practice_diag_menu_race()
+#else
+#define PRACTICE_DIAG_MENU_RACE() ((void)0)
+#endif
+#endif
 /* 501460 of the attract loop: the course of the next (or running) cinematic. Course 0 from power-on, the next
  * one (attract.h nm_attract_next_course) at the end of each cinematic (the original's: at the V.R. demo's end,
  * before the title), and the raced course after a game. */
@@ -179,8 +192,7 @@ static nm_race_cameras_t practice_cameras={nm_race_keyed_tracks,
  * scene's practice.course is the slot of the course packs now loaded (the attract's is 0). */
 static unsigned practice_race_course=NM_COURSE;
 static int practice_tunnel_warned; /* the car pack lacks the windows' tunnel bindings: said once */
-/* Pad mapping of the views (a proposal; shifting keeps A and X, B stays the session reset, START+B the
- * inspector): the D-pad holds
+/* Pad mapping of the views (a proposal; shifting keeps A and X, START+B the inspector): the D-pad holds
  * VR1..VR4 as the cabinet's four buttons (up: driver's view, right: hood, down: behind, left: behind and
  * high), START held keeps the view; Y steps to the next view (VR1, VR2, VR3, VR4 round) with one tick of
  * that view's button. START + right, down, left: the CONDITION panel's zoom, START + up + right, up alone,
@@ -398,9 +410,12 @@ static int practice_course_load(unsigned course) {
 
 /* The front end's course choice: the slot (0 Beginner, 1 Expert, 2 Advanced) the next race starts on.
  * Refuses a course the race-start header does not hold; the packs are checked when that race loads. */
+static int practice_course_raceable(unsigned course) {
+    return course<=2 && (NM_RACE_START_COURSES>>course&1u) && nm_race_course_starts[course].tracks &&
+        (NM_PODIUM_COURSES>>course&1u) && nm_podium_courses[course].stages;
+}
 int nm_practice_course_select(unsigned course) {
-    if(course>2 || !(NM_RACE_START_COURSES>>course&1u) || !nm_race_course_starts[course].tracks ||
-       !(NM_PODIUM_COURSES>>course&1u) || !nm_podium_courses[course].stages) return 0;
+    if(!practice_course_raceable(course)) return 0;
     practice_race_course=course;return 1;
 }
 
@@ -449,31 +464,34 @@ void nm_practice_game_over(void) {
 }
 
 static int practice_race_load(const char *stage);
-int nm_practice_restart_from_title(void) {
-    const char *stage="title restart";
+/* A race on practice_race_course from its cold entry (no select: no carried pool, the race scene's own counter base)
+ * with TRANSMISSION: the title's start (so also the AUTO_START=1 race of power-on) and the debug menu's restart and
+ * course jump (practice_menu_take). The scene before has released its renderer. */
+static int practice_race_enter(unsigned transmission,const char *stage) {
     if(!practice_root || practice.failed) return 0;
     practice.last_us=practice.update_max_us=practice.frame_window_us=0;practice.frame_clock=(nm_frame_clock_t){0};
     practice.intervals=practice.frame_tenths_ms=0;practice.inspect_paused=0;
     practice.work_last_us=practice.work_window_us=practice.render_window_us=0;
     practice.work_tenths_ms=practice.render_tenths_ms=practice.late_frames=0;practice.late_flip=practice.late_vblank=0;
     practice.attract_active=0;
-    stage="race transmission";
-    practice.transmission=PRACTICE_TRANSMISSION;
+    practice.transmission=transmission&1u;
+    return practice_race_load(stage);
+}
+int nm_practice_restart_from_title(void) {
+    if(!practice_root || practice.failed) return 0;
+    unsigned transmission=PRACTICE_TRANSMISSION;
 #if !defined(NATIVE_RACE_SCRIPT) && !defined(NATIVE_DRIVING_TEST)
     {
         enj_ctrlr_state_t **controllers=enj_ctrl_get_states();
         for(size_t i=0;i<enj_ctrl_states_length();++i) if(controllers[i]) {
-            if(PRACTICE_TRANSMISSION_CHORD(controllers[i])) practice.transmission^=1u;
+            if(PRACTICE_TRANSMISSION_CHORD(controllers[i])) transmission^=1u;
             break;
         }
     }
 #endif
     /* From the title: the course chosen last (the select's, else NATIVE_COURSE's). */
     nm_sound_command(NM_MUSIC_GAME_START); /* The credit's game start (phase 12), which no select sent. */
-    return practice_race_load(stage);
-fail:
-    printf("FAIL: native title restart at %s\n",stage);
-    nm_practice_render_release();return 0;
+    return practice_race_enter(transmission,"race transmission");
 }
 
 /* The select's race entry (gameplay/select_mode.c): the chosen transmission 501464 and course 501460 (raced
@@ -505,6 +523,11 @@ static int practice_race_load(const char *stage) {
     practice_attract_ready=0; /* a preloaded attract scene is replaced */
     if(!practice_course_load(practice_race_course)) goto fail;
     practice_attract_course=practice_race_course; /* 501460 stays the raced course: the attract after the game */
+#ifdef NATIVE_RACE_CHECKPOINTS
+    /* The rows are this race's: a race the debug menu left behind counts for nothing. */
+    if(checkpoint_count) printf("Native checkpoints: %u rows of the race before dropped\n",checkpoint_count);
+    checkpoint_count=checkpoint_tick=0;checkpoint_phase=0;
+#endif
     stage="race session";
     /* Through the select: the start state the scenes before carried (frontend.h). */
     uint32_t counter_base=0;
@@ -536,6 +559,7 @@ fail:
  * the title's frames (nm_practice_attract_preload: scene_loader.h, the title draws on while it loads) or at once
  * (nm_practice_attract_start without a preload: the boot, the attract after a game). */
 static const char *practice_attract_stage="attract";
+static int practice_attract_preloaded; /* a preload was started and what it loaded is neither taken nor released */
 static int practice_attract_prepare(void *unused) {
     (void)unused;
     const nm_player_t *players[44];
@@ -558,7 +582,7 @@ static int practice_attract_prepare(void *unused) {
 int nm_practice_attract_preload(void) {
     if(!practice_root || practice.failed || practice_attract_ready || nm_loader_busy()) return 0;
     nm_palette_ram_defer();
-    if(nm_loader_start(practice_attract_prepare,NULL,"attract")) return 1;
+    if(nm_loader_start(practice_attract_prepare,NULL,"attract")) { practice_attract_preloaded=1;return 1; }
     (void)nm_palette_ram_flush();return 0;
 }
 int nm_practice_attract_loading(void) { return nm_loader_busy(); }
@@ -572,7 +596,7 @@ void nm_practice_attract_settle(void) {
 void nm_practice_attract_abandon(void) {
     nm_practice_attract_settle();
     nm_practice_render_release(); /* what it loaded of the renderer goes (released already at the attract's end) */
-    practice_attract_ready=0;
+    practice_attract_ready=practice_attract_preloaded=0;
 }
 
 int nm_practice_attract_start(void) {
@@ -590,7 +614,10 @@ int nm_practice_attract_start(void) {
     practice.intervals=practice.frame_tenths_ms=0;practice.inspect_paused=0;
     practice.work_last_us=practice.work_window_us=practice.render_window_us=0;
     practice.work_tenths_ms=practice.render_tenths_ms=practice.late_frames=0;practice.late_flip=practice.late_vblank=0;
-    const int preloaded=nm_loader_busy() || practice_attract_ready;
+    /* Not the loader's state: a preload that failed has ended in the title's frames, and what it loaded before
+     * its failure is still there. */
+    const int preloaded=practice_attract_preloaded;
+    practice_attract_preloaded=0;
     nm_practice_attract_settle();
     if(preloaded) nm_loader_report();
     if(preloaded && !practice_attract_ready) nm_practice_render_release(); /* a failed preload: again from scratch */
@@ -776,6 +803,10 @@ static void practice_update(void *unused) {
     if (enj_state_get()->flags.shut_down || practice.failed) {
         nm_practice_render_release(); enj_state_flag_shutdown(NULL); return;
     }
+#ifdef NM_DEBUG_MENU
+    PRACTICE_DIAG_MENU_RACE();
+    if (practice_menu_request && practice_menu_take()) return;
+#endif
     const uint64_t now = timer_ns_gettime64()/1000;
 #if defined(NATIVE_PROFILE) || defined(NATIVE_FRAME_PROFILE)
     uint64_t simulation_done=now;
@@ -913,11 +944,8 @@ static void practice_update(void *unused) {
             else if(PRACTICE_SHIFT_DOWN(c)) practice.shift_pending=-1;
         }
         if(!practice.attract_active) practice_view_buttons(c);
-        /* B alone: the session reset; START held + B is the inspector's toggle (code/render/scene/practice.c). */
-        if (!practice.attract_active && c->button.B == ENJ_BUTTON_DOWN_THIS_FRAME && !(c->button.START&1)) {
-            practice.failed = !practice_reset_session(NULL);
-            if(!practice.failed) practice.failed=!practice_race_detail();
-        }
+        /* B does nothing in the race (START held + B is the inspector's toggle, code/render/scene/practice.c); the
+         * debug menu restarts the race (include/debug_menu.h). */
         break;
     }
 #endif
@@ -2151,6 +2179,10 @@ static void practice_demo_update(void *unused) {
     (void)unused;
     nm_sound_update();
     if(enj_state_get()->flags.shut_down || practice.failed) { nm_practice_render_release();enj_state_flag_shutdown(NULL);return; }
+#ifdef NM_DEBUG_MENU
+    PRACTICE_DIAG_MENU_RACE();
+    if(practice_menu_request && practice_menu_take()) return;
+#endif
     const uint64_t now=timer_ns_gettime64()/1000;
     uint64_t elapsed=practice.last_us ? now-practice.last_us : 0;practice.last_us=now;
     const uint32_t frame_us=nm_frame_ticks(&practice.frame_clock)*NM_PRACTICE_TICK_US; /* the simulation's time */
@@ -2241,6 +2273,97 @@ fail:
 #else
 static int practice_demo_start(void) { return 0; }
 #endif
+#ifdef NM_DEBUG_MENU
+/* The debug menu (include/debug_menu.h, code/debug_menu.c) holds these modes' frame: the race's, the attract's, the
+ * V.R. demo's. Nothing here runs unless it is opened (or NATIVE_DIAG_MENU_RACE asks for its race). */
+enum { PRACTICE_MENU_NONE,PRACTICE_MENU_RACE,PRACTICE_MENU_ATTRACT,PRACTICE_MENU_DEMO };
+/* The scene of the mode on top: the race before the record's hand-off (phase 25 on: the results, the podium's end,
+ * whose car and HUD banks hold the result palettes and whose record may wait for its name), the attract's
+ * cinematic, the V.R. demo; else none. */
+static int practice_menu_scene_now(void) {
+    const enj_mode_t *const mode=enj_mode_get();
+    if(practice.failed) return PRACTICE_MENU_NONE;
+#ifdef NM_RACE_VIEW_DATA
+    if(mode==&practice_demo_mode) return PRACTICE_MENU_DEMO;
+#endif
+    if(mode!=&practice_mode || practice.podium.phase || practice.results.mode) return PRACTICE_MENU_NONE;
+    if(practice.attract_active) return PRACTICE_MENU_ATTRACT;
+    return practice.race.phase<25 ? PRACTICE_MENU_RACE : PRACTICE_MENU_NONE;
+}
+static int practice_menu_scene; /* the scene the open menu holds (nm_practice_menu_can_open) */
+static int practice_menu_attract_2d; /* the held frame has the attract's 2D layer (the attract, the demo) */
+static unsigned practice_menu_course; /* the course of the race asked for */
+int nm_practice_menu_can_open(void) {
+    practice_menu_scene=practice_menu_scene_now();
+    practice_menu_attract_2d=practice_menu_scene==PRACTICE_MENU_ATTRACT || practice_menu_scene==PRACTICE_MENU_DEMO;
+    return practice_menu_scene!=PRACTICE_MENU_NONE;
+}
+int nm_practice_menu_in_race(void) { return practice_menu_scene==PRACTICE_MENU_RACE; }
+unsigned nm_practice_menu_course(void) { return practice.course; }
+int nm_practice_menu_race(int course) {
+    if(course<0) {
+        if(practice_menu_scene!=PRACTICE_MENU_RACE) return 0; /* the restart: in the race only */
+        course=(int)practice.course;
+    }
+    if(practice_menu_scene==PRACTICE_MENU_NONE || !practice_course_raceable((unsigned)course)) return 0;
+    practice_menu_course=(unsigned)course;practice_menu_request=practice_menu_scene;
+    return 1;
+}
+/* The race asked for, from the updater of the scene it was asked in: that scene's renderer goes (as at its own end),
+ * then the title's race entry: the same cold start on the course, the race's transmission kept, the attract's and
+ * the demo's the build's. The packs of another course load in place of the scene's. */
+static __attribute__((noinline)) int practice_menu_take(void) {
+    const int asked=practice_menu_request;
+    practice_menu_request=0;
+    const int scene=practice_menu_scene_now();
+    if(scene!=asked || !nm_practice_course_select(practice_menu_course)) {
+        printf("Native debug menu: the race on course %u is no longer possible here; not taken\n",practice_menu_course);
+        return 0;
+    }
+    static const char *const names[]={"","race","attract","V.R. demo"};
+    printf("Native debug menu: %s on course %u from the %s at tick %lu\n",
+        scene==PRACTICE_MENU_RACE && practice_menu_course==practice.course ? "race restart" : "race",
+        practice_menu_course,names[scene],(unsigned long)practice.state.ticks);
+    const unsigned transmission=scene==PRACTICE_MENU_RACE ? practice.transmission : (unsigned)PRACTICE_TRANSMISSION;
+    if(scene!=PRACTICE_MENU_RACE) nm_attract_2d_off();
+    nm_practice_render_release();
+    if(!practice_race_enter(transmission,"debug menu race")) practice.failed=1; /* the next updater ends the run */
+    return 1;
+}
+#ifdef NM_DIAG_MENU_RACE_TICK
+/* make NATIVE_DIAG_MENU_RACE=TICK,COURSE (diagnostic): once, in the first scene the menu could open over whose tick
+ * reaches TICK (the race of AUTO_START=1, the attract of AUTO_START=attract), the race the menu's rows ask for:
+ * COURSE 0..2 that course, -1 the restart. Its race's checkpoint rows are those of a race started on that course. */
+static void practice_diag_menu_race(void) {
+    static int done;
+    if(done || practice.state.ticks<NM_DIAG_MENU_RACE_TICK || !nm_practice_menu_can_open()) return;
+    done=1;
+    const int accepted=nm_practice_menu_race(NM_DIAG_MENU_RACE_COURSE);
+    printf("DIAG menu race: course %d at tick %lu %s\n",(int)NM_DIAG_MENU_RACE_COURSE,
+        (unsigned long)practice.state.ticks,accepted ? "asked" : "refused");
+}
+#endif
+void nm_practice_menu_behind(void) {
+    nm_sound_update();       /* the music's feed, as every updater does first */
+    nm_drive_stream_pause(); /* the rumble pack stops (rumble.h), as in the inspector's pause */
+    if(practice.failed) return;
+    if(!nm_practice_render_enqueue(&practice)) { practice.failed=1;return; } /* the updater after the menu ends it */
+    if(practice_menu_attract_2d) (void)nm_attract_2d_render_enqueue();
+}
+void nm_practice_menu_resume(void) {
+    /* As a scene start: the first frame primes the clock and runs no tick, the intervals start again. */
+    practice.last_us=0;practice.frame_clock=(nm_frame_clock_t){0};practice.late_flip=0;
+#ifdef NATIVE_FRAME_PROFILE
+    frame_last_flip=0;
+#endif
+}
+#if !defined(NATIVE_RACE_SCRIPT) && !defined(NATIVE_DRIVING_TEST)
+void nm_practice_menu_steer(float curve,int deadzone) {
+    nm_steer_table_build(practice_steer_table,(double)curve,deadzone);
+    printf("Native steering (debug menu): curve %.1f, dead zone %d\n",(double)curve,deadzone);
+}
+#endif
+#endif
 #ifdef NM_SPLASH
 /* make NATIVE_SPLASH=1 (include/boot_splash.h): what loads behind the splash, as the scene loader's job: the boot's
  * loads from the attract's 2D layer on, in the boot's order, then the attract's first scene as the title's frames
@@ -2264,6 +2387,9 @@ int nm_practice_run(const char *root) {
     nm_frontend_pool_reset(&practice_pool);
     practice_root=root;
     if (!enj_mode_push(&practice_mode)) return 1;
+#ifdef NM_DEBUG_MENU
+    nm_debug_menu_init(); /* the combination opens it from the first frame on (debug_menu.h) */
+#endif
 #ifdef NM_SPLASH
     /* AICAflow alone, for the splash; the effects' tables in the heap where nm_sound_init would allocate them. The
      * game's sound follows the splash (nm_boot_splash). Failure is reported there; splash and game then run silent. */
@@ -2287,6 +2413,9 @@ int nm_practice_run(const char *root) {
     nm_game_save_boot(nm_race_record_seeds,0);
 #else
     nm_game_save_boot(nm_race_record_seeds,1);
+#endif
+#if defined(NM_DEBUG_MENU) && !defined(NATIVE_RACE_SCRIPT) && !defined(NATIVE_DRIVING_TEST)
+    nm_debug_menu_settings_boot(); /* the menu's saved settings, before the first frame (debug_menu.h) */
 #endif
 #ifdef NM_SPLASH
     /* The splash, the rest of the boot's loads behind it (practice_boot_load), then the game's sound. */

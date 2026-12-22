@@ -162,7 +162,7 @@ static void unload(void) {
     }
     sound.bank = (afx_bank_t){0};
     sound.track = sound.loops = 0;
-    nm_sfx_pack_release(); /* the track's phrases go with it */
+    nm_sfx_pack_retire(); /* the track's phrases go with it; one still sounding ends first (the winner's, at the finish) */
 }
 
 /* The staging buffer exists only while a load runs: the heap of a running scene has no room to spare. */
@@ -446,7 +446,8 @@ static int load_step(void) {
 #endif
     case LOAD_ROOM: {
         if (load.pack) { /* the recording's room is checked with the pack resident */
-            if (nm_sfx_pack_settling()) return 0; /* the previous track's pack still frees its bank */
+            /* The previous track's pack still holds its bank: its phrases give way to this track's. */
+            if (nm_sfx_pack_settling()) { nm_sfx_pack_cut(); return 0; }
             const int result = afx_sample_bank_stream_begin(load.size, &load.asset);
             if (result == -AFX_BUSY) return 0;
             if (result) { load_fail("no AICA RAM for the phrase pack", result); return 0; }
@@ -490,6 +491,8 @@ static int load_step(void) {
         /* A song's executors take AFX_SONG_RUNTIME_BYTES(0) of their own when it starts (no lanes). */
         const uint32_t bank = (load.size + 31u) & ~31u, need = bank + ((flow + 31u) & ~31u) + (load.song ? AFX_SONG_RUNTIME_BYTES(0) : 0u);
         if (!load.adpcm && !NM_AFX_RETRY(afx_mem_stats(&stats)) && (bank > stats.largest_free_block || need > stats.free_bytes)) {
+            /* A retired pack's phrase still holds its room: it gives way, and the room is asked for again. */
+            if (nm_sfx_pack_settling()) { nm_sfx_pack_cut(); return 0; }
 #ifdef NM_SOUND_IO_WORKER
             io_close(load.file);
 #else

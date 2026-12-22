@@ -162,6 +162,11 @@ static void render_opaque(void *unused) {
     ++frames;
 }
 
+/* Layer A (banner, logos, the staff text) over the photo, as the arcade's 2D layer is over its 3D one. Strictly in
+ * front: at the photo's 1000 the two quads' interpolated depths differ in their last bits and the punch-through text
+ * lost the test in speckles. */
+#define LAYER_A_Z 1001.0f
+
 static void render_layer_a(void *unused) {
     (void)unused;
     const int32_t k = frame_k, t = frame_timer;
@@ -171,10 +176,10 @@ static void render_layer_a(void *unused) {
     for (unsigned i = 0; i < NM_PODIUM_SCREEN_PARTS; ++i) {
         const unsigned role = nm_podium_screen_parts[i].role;
         if (role == NM_PODIUM_PART_BANNER) {
-            if (nm_podium_screen_parts[i].y + banner < 384.0f) part(i, banner, 1000.0f, scroll);
+            if (nm_podium_screen_parts[i].y + banner < 384.0f) part(i, banner, LAYER_A_Z, scroll);
         } else if ((role == NM_PODIUM_PART_SEGA || role == NM_PODIUM_PART_AM2) ? k >= LOGOS_FROM :
                    role == NM_PODIUM_PART_TEXT ? k >= TEXT_FROM : 0)
-            part(i, 0.0f, 1000.0f, scroll);
+            part(i, 0.0f, LAYER_A_Z, scroll);
     }
 }
 

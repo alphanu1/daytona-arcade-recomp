@@ -8,6 +8,16 @@ endif
 include $(ENDJINN_ROOT)/base_link.mk
 
 $(OBJS): Makefile local.cfg.mk
+# enDjinn's objects carry ENJ_DEBUG_MENU (local.cfg.mk NATIVE_DEBUG_MENU) and depend on its base_link.mk alone: a stamp
+# per setting rebuilds them, and the game's, when it changes.
+NM_DEBUG_MENU_STAMP := $(ENJ_BUILDDIR)/enDjinn/debug-menu-$(NATIVE_DEBUG_MENU).stamp
+$(OBJS) $(ENJ_LIB_OBJS): $(NM_DEBUG_MENU_STAMP)
+$(NM_DEBUG_MENU_STAMP):
+	@mkdir -p $(dir $@)
+	@rm -f $(ENJ_BUILDDIR)/enDjinn/debug-menu-*.stamp
+	@touch $@
+# The debug menu (code/debug_menu.c): outside the LTO unit, as the other front-end units.
+$(ENJ_BUILDDIR)/code/debug_menu.o: DEFINES += -fno-lto
 # Presentation only: global fast-math aborts the live race at tick 563.
 # Preserve finite-input guards at asset/geometry boundaries.
 $(filter $(ENJ_BUILDDIR)/code/render/%.o $(ENJ_BUILDDIR)/code/geometry.o,$(OBJS)): ENJ_CFLAGS += -ffast-math -fno-finite-math-only
@@ -129,6 +139,9 @@ endif
 	python3 tests/test_render_profile.py
 	python3 tests/test_inspect_pause.py
 	python3 tests/test_car_drawn_level.py
+	python3 tests/test_draw_distance.py
+	python3 tests/test_attract_preload.py
+	python3 tests/test_menu_race.py
 	python3 tests/test_inspect_camera.py
 	python3 tests/test_title_mode.py
 	python3 tests/test_select_mode.py

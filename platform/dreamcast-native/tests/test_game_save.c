@@ -21,6 +21,7 @@ static void make_seeds(void) {
 typedef struct { char name[13];uint8_t *data;size_t size; } file_t;
 typedef struct {
     int present,free_blocks,read_fault,write_fault,writes,reads;
+    void (*during_write)(void); /* run once inside the next write: what the game does while the writer is at the card */
     file_t files[CARD_FILES];
 } card_t;
 static file_t *file_of(card_t *c,const char *name,int create) {
@@ -46,6 +47,7 @@ static int card_write(void *context,void *card,const char *name,const uint8_t *d
     (void)context;card_t *c=card;
     assert(size%512u==0);
     if(c->write_fault) return -4;
+    if(c->during_write) { void (*const game)(void)=c->during_write;c->during_write=NULL;game(); }
     file_t *f=file_of(c,name,1);
     const int old=f->data ? (int)(f->size/512u) : 0;
     if(c->free_blocks+old<(int)(size/512u)) return -7;
@@ -67,6 +69,9 @@ static void test_defaults(void) {
     nm_save_t s;nm_save_defaults(&s,seeds);
     assert(nm_save_valid(&s));
     assert(s.settings.difficulty==NM_DIFFICULTY_NORMAL && s.settings.advertise_sound==NM_ADVERTISE_ON);
+    /* The player's settings: today's power-on values (Enhanced, curve 2.0, dead zone 12). */
+    assert(s.settings.draw_distance==NM_DRAW_DISTANCE_ENHANCED && s.settings.steer_curve==20 &&
+           s.settings.steer_deadzone==12);
     for(unsigned t=0;t<NM_SAVE_TABLES;++t) {
         assert(s.selected[t]==NM_SAVE_NO_SLOT);
         for(unsigned i=0;i<NM_SAVE_SLOTS;++i) {
@@ -100,7 +105,8 @@ static void test_insert(void) {
 
 static void test_payload_and_file(void) {
     nm_save_t s,t;nm_save_defaults(&s,seeds);
-    s.settings=(nm_settings_t){.difficulty=NM_DIFFICULTY_HARDEST,.advertise_sound=NM_ADVERTISE_OFF};
+    s.settings=(nm_settings_t){.difficulty=NM_DIFFICULTY_HARDEST,.advertise_sound=NM_ADVERTISE_OFF,
+        .draw_distance=NM_DRAW_DISTANCE_ARCADE,.steer_curve=37,.steer_deadzone=40};
     s.selected[1]=4;s.records[2][7].name=0x00444342;s.records[2][7].view=2;s.time_attack[5]=9999;
     uint8_t payload[NM_SAVE_PAYLOAD_BYTES];
     assert(nm_save_encode(&s,payload)==NM_SAVE_PAYLOAD_BYTES);
@@ -117,6 +123,18 @@ static void test_payload_and_file(void) {
     nm_save_t bad=s;bad.records[0][3].rank=9;assert(!nm_save_valid(&bad) && !nm_save_encode(&bad,payload));
     bad=s;bad.settings.difficulty=4;assert(!nm_save_encode(&bad,payload));
     bad=s;bad.selected[0]=24;assert(!nm_save_encode(&bad,payload));
+    /* The player's settings out of range: refused. */
+    bad=s;bad.settings.draw_distance=2;assert(!nm_save_valid(&bad) && !nm_save_encode(&bad,payload));
+    bad=s;bad.settings.steer_curve=9;assert(!nm_save_encode(&bad,payload));
+    bad=s;bad.settings.steer_curve=41;assert(!nm_save_encode(&bad,payload));
+    bad=s;bad.settings.steer_deadzone=41;assert(!nm_save_encode(&bad,payload));
+    /* Every value in range round-trips. */
+    for(unsigned d=0;d<2;++d) for(unsigned c=10;c<=40;++c) for(unsigned z=0;z<=40;z+=8) {
+        nm_save_t v=s;v.settings.draw_distance=(uint8_t)d;v.settings.steer_curve=(uint8_t)c;v.settings.steer_deadzone=(uint8_t)z;
+        assert(nm_save_encode(&v,payload)==NM_SAVE_PAYLOAD_BYTES && payload[4]==2 && payload[13]==d && payload[14]==c &&
+               payload[15]==z && nm_save_decode(payload,sizeof(payload),&t) && !memcmp(&v,&t,sizeof(v)));
+    }
+    assert(nm_save_encode(&s,payload)==NM_SAVE_PAYLOAD_BYTES);
     /* The VMS file: header fields as KOS's vmu_hdr_t lays them out, the CRC over the file with its field zero. */
     static uint8_t file[NM_SAVE_FILE_BLOCKS*512u];
     memset(file,0xee,sizeof(file));
@@ -132,10 +150,15 @@ static void test_payload_and_file(void) {
     file[70]=(uint8_t)crc;file[71]=(uint8_t)(crc>>8);
     memset(&t,0,sizeof(t));
     assert(nm_save_file_parse(file,sizeof(file),&t) && !memcmp(&s,&t,sizeof(s)));
-    /* The icon: 32x32 of the 6 colours of the palette, every colour used. */
+    /* The icon: 32x32 of the 16 colours of the palette, every colour used, all opaque and distinct. */
     unsigned used=0;
     for(unsigned i=0;i<NM_SAVE_ICON_BYTES;++i) used|=1u<<(file[128+i]>>4)|1u<<(file[128+i]&15u);
-    assert(used==0x3fu);
+    assert(used==0xffffu);
+    for(unsigned i=0;i<16;++i) {
+        const unsigned c=file[96+2*i]|file[97+2*i]<<8;
+        assert((c>>12)==15u);
+        for(unsigned k=0;k<i;++k) assert(c!=(unsigned)(file[96+2*k]|file[97+2*k]<<8));
+    }
     for(unsigned i=0;i<sizeof(file);++i) {
         file[i]^=0x01;
         const int ok=nm_save_file_parse(file,sizeof(file),&t);
@@ -174,9 +197,9 @@ static void test_store(void) {
     f->size=1024;
     t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_DAMAGED && !memcmp(&t,&defaults,sizeof(t)));
     f->size=2560;
-    f->data[640+4]=2;
+    f->data[640+4]=3;
     t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_DAMAGED);
-    f->data[640+4]=1;
+    f->data[640+4]=2;
     t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_OK);
     /* Read and write faults. */
     card.read_fault=1;t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_IO_ERROR && !memcmp(&t,&defaults,sizeof(t)));
@@ -215,7 +238,7 @@ static void test_game(void) {
     nm_game_save_device_set(&fake);
     nm_game_save_boot(seeds,1);
     assert(nm_game_save_status().boot==NM_SAVE_NO_FILE && nm_game_settings()->difficulty==NM_DIFFICULTY_NORMAL);
-    nm_settings_t set={.difficulty=NM_DIFFICULTY_HARD,.advertise_sound=NM_ADVERTISE_ON};
+    nm_settings_t set=nm_settings_factory();set.difficulty=NM_DIFFICULTY_HARD;
     assert(nm_game_settings_set(&set));
     set.difficulty=7;assert(!nm_game_settings_set(&set) && nm_game_settings()->difficulty==NM_DIFFICULTY_HARD);
     /* Two races on course 2 (Advanced) before a request, the second faster: both reach the card. */
@@ -251,6 +274,29 @@ static void test_game(void) {
     nm_game_records_clear();nm_game_save_request();
     nm_game_save_boot(seeds,1);
     assert(nm_game_records(0)[0].name==seeds[0][0].name && nm_game_records(2)[0].name==seeds[2][0].name);
+    /* CLEAR RECORDS while the writer is at the card with a queued record: the queue it copied is gone, nothing of
+     * it is left to drop; the clear's own write follows and replaces. */
+    card.present=0;
+    assert(nm_race_record_update(nm_game_records(0),2,900,counts,0,0,&slot,&note)==2 && slot==0);
+    nm_game_record_inserted(0,slot);nm_game_records(0)[0].name=0x00444444;
+    nm_game_save_request();assert(nm_game_save_status().last==NM_SAVE_NO_CARD);
+    card.present=1;card.during_write=nm_game_records_clear;
+    nm_game_save_request();assert(nm_game_save_status().last==NM_SAVE_OK && !card.during_write);
+    nm_game_save_request();nm_game_save_boot(seeds,1);
+    assert(nm_game_records(0)[0].name==seeds[0][0].name);
+    /* A second clear while the first clear's write is at the card: the next write still replaces. */
+    nm_game_records_clear();card.during_write=nm_game_records_clear;
+    nm_game_save_request();assert(nm_game_save_status().last==NM_SAVE_OK && !card.during_write);
+    {
+        static uint8_t other_file[NM_SAVE_FILE_BYTES],scratch[NM_SAVE_FILE_BLOCKS*512u];
+        nm_save_t other;nm_save_defaults(&other,seeds);
+        const nm_race_record_t theirs={.time=200,.view=0,.flags=0,.time_copy=200,.name=0x00595959};
+        other.selected[2]=(uint8_t)nm_save_insert(other.records[2],&theirs);
+        assert(nm_save_file_build(&other,other_file)==NM_SAVE_FILE_BYTES);
+        assert(nm_save_store_write(&fake,other_file,NULL,0,NULL,0,scratch)==NM_SAVE_OK); /* another card's records */
+    }
+    nm_game_save_request();nm_game_save_boot(seeds,1);
+    assert(nm_game_records(2)[0].name==seeds[2][0].name);
     /* Scripted builds: defaults, never a write. */
     const int writes=card.writes;
     nm_game_save_boot(seeds,0);assert(nm_game_records(0)[0].name==seeds[0][0].name);
@@ -258,10 +304,136 @@ static void test_game(void) {
     nm_game_save_device_set(NULL);card_clear(&card);
 }
 
+/* A version 1 file (the saves before the player's settings) of SAVE's records and operator settings: the version 2
+ * file with version 1, the three bytes 13..15 zero (reserved then) and both CRCs sealed again. */
+static void make_v1_file(const nm_save_t *save,uint8_t file[NM_SAVE_FILE_BYTES]) {
+    assert(nm_save_file_build(save,file)==NM_SAVE_FILE_BYTES);
+    uint8_t *p=file+NM_SAVE_VMS_HEADER_BYTES+NM_SAVE_ICON_BYTES;
+    p[4]=1;p[13]=p[14]=p[15]=0;
+    const uint32_t crc=nm_save_crc32(p,NM_SAVE_PAYLOAD_BYTES-4);
+    for(unsigned i=0;i<4;++i) p[NM_SAVE_PAYLOAD_BYTES-4+i]=(uint8_t)(crc>>(8*i));
+    file[70]=file[71]=0;
+    const uint16_t h=nm_save_crc16(file,NM_SAVE_FILE_BYTES);
+    file[70]=(uint8_t)h;file[71]=(uint8_t)(h>>8);
+}
+static void reseal_payload(uint8_t *p) {
+    const uint32_t crc=nm_save_crc32(p,NM_SAVE_PAYLOAD_BYTES-4);
+    for(unsigned i=0;i<4;++i) p[NM_SAVE_PAYLOAD_BYTES-4+i]=(uint8_t)(crc>>(8*i));
+}
+static void put_card_file(const uint8_t *data) {
+    static uint8_t blocks[NM_SAVE_FILE_BLOCKS*512u];
+    memset(blocks,0,sizeof(blocks));memcpy(blocks,data,NM_SAVE_FILE_BYTES);
+    assert(card_write(&card,&card,NM_SAVE_FILE_NAME,blocks,sizeof(blocks))==0);
+}
+
+/* Version 1 saves load (records and operator settings kept, the player's at factory) and become version 2 on the
+ * next write, merged or not; a version 2 payload with one player's setting out of range keeps the rest. */
+static void test_migration(void) {
+    static uint8_t file[NM_SAVE_FILE_BYTES],snapshot[NM_SAVE_FILE_BYTES],scratch[NM_SAVE_FILE_BLOCKS*512u];
+    nm_save_t defaults,old,t;nm_save_defaults(&defaults,seeds);
+    old=defaults;old.settings.difficulty=NM_DIFFICULTY_HARD;old.settings.advertise_sound=NM_ADVERTISE_OFF;
+    const nm_race_record_t mine={.time=300,.view=1,.flags=2,.time_copy=300,.name=0x00505050};
+    old.selected[1]=(uint8_t)nm_save_insert(old.records[1],&mine);old.time_attack[3]=1234;
+    old.settings.draw_distance=NM_DRAW_DISTANCE_ARCADE;old.settings.steer_curve=33;old.settings.steer_deadzone=5;
+    make_v1_file(&old,file);
+    nm_save_t expect=old;
+    expect.settings.draw_distance=NM_DRAW_DISTANCE_ENHANCED;expect.settings.steer_curve=20;expect.settings.steer_deadzone=12;
+    const uint8_t *payload=file+NM_SAVE_VMS_HEADER_BYTES+NM_SAVE_ICON_BYTES;
+    memset(&t,0,sizeof(t));
+    assert(nm_save_decode(payload,NM_SAVE_PAYLOAD_BYTES,&t) && !memcmp(&t,&expect,sizeof(t)));
+    memset(&t,0,sizeof(t));
+    assert(nm_save_file_parse(file,sizeof(file),&t) && !memcmp(&t,&expect,sizeof(t)));
+    /* Version 1 had 13..15 zero: anything else there is not a version 1 save. Versions 0 and 3 are unknown. */
+    static uint8_t p[NM_SAVE_PAYLOAD_BYTES];
+    for(unsigned i=13;i<16;++i) {
+        memcpy(p,payload,sizeof(p));p[i]=1;reseal_payload(p);
+        t=defaults;assert(!nm_save_decode(p,sizeof(p),&t) && !memcmp(&t,&defaults,sizeof(t)));
+    }
+    for(unsigned v=0;v<4;v+=3) {
+        memcpy(p,payload,sizeof(p));p[4]=(uint8_t)v;reseal_payload(p);assert(!nm_save_decode(p,sizeof(p),&t));
+    }
+    /* Version 2, one player's setting out of range: that one at factory, the others and everything else kept. */
+    assert(nm_save_encode(&old,p)==NM_SAVE_PAYLOAD_BYTES);
+    static const uint8_t wild[3][3]={{2,33,5},{0,41,5},{0,33,41}};
+    for(unsigned k=0;k<3;++k) {
+        memcpy(p+13,wild[k],3);reseal_payload(p);
+        t=defaults;assert(nm_save_decode(p,sizeof(p),&t));
+        nm_save_t e=old;
+        if(k==0) e.settings.draw_distance=NM_DRAW_DISTANCE_ENHANCED;
+        if(k==1) e.settings.steer_curve=20;
+        if(k==2) e.settings.steer_deadzone=12;
+        assert(!memcmp(&t,&e,sizeof(t)));
+    }
+    p[14]=9;reseal_payload(p);assert(nm_save_decode(p,sizeof(p),&t) && t.settings.steer_curve==20);
+
+    /* The card: a version 1 save loads. */
+    card_clear(&card);card.present=1;card.free_blocks=200;
+    put_card_file(file);
+    t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_OK && !memcmp(&t,&expect,sizeof(t)));
+    /* Merge into it (another session's records and settings unchanged): its records with the new one, its settings,
+     * written as version 2. */
+    nm_save_t session=defaults;
+    const nm_race_record_t won={.time=100,.view=3,.flags=0,.time_copy=100,.name=0x00585858};
+    session.selected[0]=(uint8_t)nm_save_insert(session.records[0],&won);
+    assert(nm_save_file_build(&session,snapshot)==NM_SAVE_FILE_BYTES);
+    const nm_save_insert_t insert={.table=0,.record=won};
+    assert(nm_save_store_write(&fake,snapshot,&insert,1,NULL,1,scratch)==NM_SAVE_OK);
+    const file_t *f=file_of(&card,NM_SAVE_FILE_NAME,0);
+    assert(f->data[640+4]==2);
+    nm_save_t merged=expect;
+    merged.selected[0]=(uint8_t)nm_save_insert(merged.records[0],&won);
+    t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_OK && !memcmp(&t,&merged,sizeof(t)));
+    /* Merge with the session's settings (the menu changed the steering): the card's records, the session's settings. */
+    put_card_file(file);
+    session.settings.steer_curve=27;session.settings.steer_deadzone=0;session.settings.draw_distance=NM_DRAW_DISTANCE_ARCADE;
+    assert(nm_save_file_build(&session,snapshot)==NM_SAVE_FILE_BYTES);
+    assert(nm_save_store_write(&fake,snapshot,&insert,1,&session.settings,1,scratch)==NM_SAVE_OK);
+    merged.settings=session.settings;
+    t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_OK && !memcmp(&t,&merged,sizeof(t)));
+    /* An invalid settings argument leaves the card's settings. */
+    put_card_file(file);
+    nm_settings_t wrong=session.settings;wrong.steer_curve=50;
+    assert(nm_save_store_write(&fake,snapshot,NULL,0,&wrong,1,scratch)==NM_SAVE_OK);
+    t=defaults;assert(nm_save_store_load(&fake,&t)==NM_SAVE_OK && !memcmp(&t.settings,&expect.settings,sizeof(t.settings)));
+
+    /* The game: a boot from the version 1 card, the menu's settings set and requested, the next boot has them all. */
+    put_card_file(file);
+    nm_game_save_device_set(&fake);
+    nm_game_save_boot(seeds,1);
+    assert(nm_game_save_status().boot==NM_SAVE_OK && !memcmp(nm_game_settings(),&expect.settings,sizeof(expect.settings)));
+    assert(nm_game_records(1)[old.selected[1]].name==0x00505050 && nm_game_records(1)[old.selected[1]].time==300);
+    nm_settings_t menu=*nm_game_settings();
+    menu.draw_distance=NM_DRAW_DISTANCE_ARCADE;menu.steer_curve=40;menu.steer_deadzone=0;
+    assert(nm_game_settings_set(&menu));
+    nm_settings_t refused=menu;
+    refused.steer_curve=41;assert(!nm_game_settings_set(&refused));
+    refused=menu;refused.steer_deadzone=41;assert(!nm_game_settings_set(&refused));
+    refused=menu;refused.draw_distance=2;assert(!nm_game_settings_set(&refused));
+    refused=menu;refused.steer_curve=9;assert(!nm_game_settings_set(&refused));
+    assert(!memcmp(nm_game_settings(),&menu,sizeof(menu)));
+    nm_game_save_request();assert(nm_game_save_status().last==NM_SAVE_OK);
+    nm_game_save_boot(seeds,1);
+    assert(nm_game_save_status().boot==NM_SAVE_OK && !memcmp(nm_game_settings(),&menu,sizeof(menu)) &&
+           nm_game_settings()->difficulty==NM_DIFFICULTY_HARD && nm_game_records(1)[old.selected[1]].name==0x00505050);
+    /* The settings screen's change keeps the menu's (it edits a copy of the live settings). */
+    nm_settings_t screen=*nm_game_settings();screen.difficulty=NM_DIFFICULTY_EASY;
+    assert(nm_game_settings_set(&screen));nm_game_save_request();nm_game_save_boot(seeds,1);
+    assert(nm_game_settings()->difficulty==NM_DIFFICULTY_EASY && nm_game_settings()->steer_curve==40 &&
+           nm_game_settings()->steer_deadzone==0 && nm_game_settings()->draw_distance==NM_DRAW_DISTANCE_ARCADE);
+    /* A clear keeps them too. */
+    nm_game_records_clear();nm_game_save_request();nm_game_save_boot(seeds,1);
+    assert(nm_game_settings()->steer_curve==40 && nm_game_records(1)[old.selected[1]].name!=0x00505050);
+    /* Scripted builds: the factory values whatever the card holds. */
+    nm_game_save_boot(seeds,0);
+    assert(!memcmp(nm_game_settings(),&defaults.settings,sizeof(defaults.settings)));
+    nm_game_save_device_set(NULL);card_clear(&card);
+}
+
 int main(void) {
     make_seeds();
-    test_crc();test_defaults();test_insert();test_payload_and_file();test_store();test_game();
+    test_crc();test_defaults();test_insert();test_payload_and_file();test_store();test_game();test_migration();
     puts("PASS: save data, VMS file (header, icon, CRC), fake VMU store (absent, empty, full, damaged, truncated, "
-         "faults, merge) and the game's save state round trip");
+         "faults, merge), the game's save state round trip, the player's settings and version 1 saves (load, merge, "
+         "the next boot)");
     return 0;
 }

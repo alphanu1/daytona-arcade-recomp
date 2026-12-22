@@ -18,6 +18,7 @@
 #include "render/scene/slot_glass.h"
 #include "nm_mem.h"
 #include "frame_trace.h"
+#include "render/scene/draw_distance.h"
 
 const nm_view_t nm_practice_render_view = {{320,220},{0,640,0,480},0.1f};
 void nm_practice_render_matrix(const float m[12]) {
@@ -1122,10 +1123,33 @@ __attribute__((noinline)) static void practice_far_append(nm_practice_scene_t *s
 }
 #endif
 #if NM_FAR_DIRECT
-/* Far direct (include/far_direct.h): the camera and the window's cells for the renderer's far blocks, render only. */
+/* The draw distance (render/scene/draw_distance.h): Enhanced at power-on, the debug menu's row (code/debug_menu.c). */
+int nm_draw_distance=NM_DRAW_DISTANCE_ENHANCED;
+/* This frame draws past the arcade's window: the course has a far direct file and the draw distance is Enhanced. */
+static inline int practice_far_on(const nm_practice_scene_t *scene) {
+    return scene->far_direct.storage && nm_draw_distance!=NM_DRAW_DISTANCE_ARCADE && !scene->inspect_paused;
+}
+#ifdef NM_DIAG_FAR_OFF_FROM
+/* make NATIVE_DIAG_FAR_OFF=FROM,TO (diagnostic): the draw distance Arcade from race tick FROM to TO, as the menu would
+ * switch it, and per stretch what far direct drew (model_renderer.h nm_render_far_direct_counts). */
+__attribute__((noinline)) static void practice_diag_far_off(const nm_practice_scene_t *scene) {
+    static unsigned long last[5];
+    if(scene->attract_active) return;
+    const uint32_t ticks=scene->race.ticks;
+    const int want=ticks>=NM_DIAG_FAR_OFF_FROM && ticks<NM_DIAG_FAR_OFF_TO ? NM_DRAW_DISTANCE_ARCADE : NM_DRAW_DISTANCE_ENHANCED;
+    if(want==nm_draw_distance) return;
+    unsigned long now[5],d[5];
+    nm_render_far_direct_counts(now);
+    for(unsigned i=0;i<5;++i) { d[i]=now[i]>=last[i] ? now[i]-last[i] : now[i]; last[i]=now[i]; } /* (a scene's report resets them) */
+    printf("DIAG far off: race tick %lu, draw distance %s from here; before it: far frames %lu (drawing %lu), blocks %lu, "
+        "TA vertices %lu, frames without far blocks %lu\n",(unsigned long)ticks,want ? "Enhanced" : "Arcade",d[0],d[1],d[2],d[3],d[4]);
+    nm_draw_distance=want;
+}
+#endif
+/* Far direct (include/far_direct.h): the camera and the window's cells for the renderer's far blocks, render only.
+ * Not called, the renderer prepares no far blocks this frame (model_submission.h sq_fd_prepare). */
 __attribute__((noinline)) static void practice_far_direct(nm_practice_scene_t *scene,unsigned section) {
     const nm_scenery_cells_t *cells=&scene->intro.cells;
-    if(!scene->far_direct.storage || scene->inspect_paused) return;
     uint32_t window[8]={0};
     for(unsigned c=0;c<cells->draw_count;++c) window[cells->draw[c]>>5]|=1u<<(cells->draw[c]&31u);
     float camera[3];
@@ -1143,8 +1167,12 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
     if(!scene->world_sources) return 1; /* No world pack (a course without one, practice_assets.c). */
 #if NM_FAR_DIRECT
     /* The camera's section of road, once a frame: the far object cells below and the renderer's far blocks. */
+#ifdef NM_DIAG_FAR_OFF_FROM
+    practice_diag_far_off(scene);
+#endif
     unsigned far_section=0;
-    if(scene->far_direct.storage && !scene->inspect_paused) {
+    const int far_on=practice_far_on(scene); /* the same answer for the objects and the blocks of this frame */
+    if(far_on) {
         float far_camera[3];
         nm_far_camera(scene->view,far_camera);
         far_section=nm_fd_section(&scene->far_direct,far_camera);
@@ -1179,7 +1207,7 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
         uint32_t shown[16];
         shz_memcpy4(shown,bitmaps,sizeof(shown));
 #if NM_FAR_DIRECT
-        if(scene->far_direct.storage && scene->far_direct.object_cells && !scene->inspect_paused) {
+        if(far_on && scene->far_direct.object_cells) {
             const uint32_t *far_cells=scene->far_direct.object_cells[far_section];
             for(unsigned w=0;w<8;++w) { shown[w]|=far_cells[w]; shown[8+w]|=far_cells[w]; }
         }
@@ -1217,7 +1245,7 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
     practice_far_append(scene);
 #endif
 #if NM_FAR_DIRECT
-    practice_far_direct(scene,far_section);
+    if(far_on) practice_far_direct(scene,far_section);
 #endif
     return 1;
 }
@@ -1337,8 +1365,7 @@ static int practice_prepare(nm_practice_scene_t *scene) {
     enj_ctrlr_state_t **controllers=enj_ctrl_get_states();
     for(size_t i=0;i<enj_ctrl_states_length();++i) if(controllers[i]) {
         controller=controllers[i];
-        /* START held + B pressed toggles the inspector (A/X shift, Y and the D-pad pick the view, B alone resets
-         * the session: code/practice.c). */
+        /* START held + B pressed toggles the inspector (A/X shift, Y and the D-pad pick the view: code/practice.c). */
         if(PRACTICE_INSPECT_CHORD(controllers[i])) scene->inspect_paused=!scene->inspect_paused;
         /* Y steps the race view (code/practice.c) unless the inspector is paused. */
         if(scene->inspect_paused && controllers[i]->button.Y==ENJ_BUTTON_DOWN_THIS_FRAME)

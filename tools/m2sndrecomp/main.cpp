@@ -1,6 +1,6 @@
 // m2sndrecomp: the sound CPU's 68000 static recompiler (design doc, sound).
 //
-//   m2sndrecomp SOUND_PROGRAM.bin OUT.cpp [--seeds FILE]
+//   m2sndrecomp SOUND_PROGRAM.bin OUT.cpp [--seeds FILE] [--cycles]
 //
 // Decodes every instruction reachable from the 68000 vector table plus any
 // seed addresses (src/m68k/reach) and emits native C++, one block per
@@ -12,6 +12,15 @@
 // No fallback: an instruction without a native template fails the recompile,
 // listed by address; control reaching an address that was not recompiled is
 // a hard error at run time. Output is portable C++20 for x86-64 and ARM64.
+//
+// --cycles: the schedule counts 68000 clock cycles instead of instructions:
+// each instruction adds its time from the M68000 user's manual tables (the
+// ones MAME's Musashi core used), with the data-dependent cases at run time
+// (branch taken or not, DBcc, shift counts in a register, MULU/MULS by the
+// operand's bits). Bus wait states are not modelled. Interrupt entry (44
+// cycles) is snd::Sched::irq_cost. For tools that need write times close to
+// a cycle-counted run (platform/dreamcast-native/tools/render_music.cpp); the game's
+// runtime counts instructions.
 //
 // The output is derived from the game: write it under build/ (git-ignored),
 // never commit it (rules.md rule 6).
@@ -119,11 +128,144 @@ Operand operand(Body &b, const Ea &e, unsigned size) {
     return o;
 }
 
+
+// --- 68000 timing (M68000 user's manual, section 8), for --cycles.
+// Effective-address calculation time: byte/word, long.
+unsigned ea_time(const Ea &e, unsigned size) {
+    const bool l = size == 4;
+    switch (e.mode) {
+    case Mode::Ind: case Mode::PostInc: return l ? 8 : 4;
+    case Mode::PreDec: return l ? 10 : 6;
+    case Mode::Disp: case Mode::AbsW: case Mode::PcDisp: return l ? 12 : 8;
+    case Mode::Index: case Mode::PcIndex: return l ? 14 : 10;
+    case Mode::AbsL: return l ? 16 : 12;
+    case Mode::Imm: return l ? 8 : 4;
+    default: return 0;
+    }
+}
+// MOVE's destination write time (its table: the destination column).
+unsigned move_dst(const Ea &e, unsigned size) {
+    const bool l = size == 4;
+    switch (e.mode) {
+    case Mode::Ind: case Mode::PostInc: case Mode::PreDec: return l ? 8 : 4;
+    case Mode::Disp: case Mode::AbsW: return l ? 12 : 8;
+    case Mode::Index: return l ? 14 : 10;
+    case Mode::AbsL: return l ? 16 : 12;
+    default: return 0;
+    }
+}
+bool reg_or_imm(const Ea &e) { return e.mode == Mode::Dn || e.mode == Mode::An || e.mode == Mode::Imm; }
+// Control-addressing time of JSR/JMP/LEA/PEA/MOVEM: (An), d16(An), d8(An,Xn), abs.W, abs.L, d16(PC), d8(PC,Xn).
+unsigned control(const Ea &e, unsigned an, unsigned d16, unsigned d8, unsigned aw, unsigned al) {
+    switch (e.mode) {
+    case Mode::Ind: return an;
+    case Mode::Disp: case Mode::PcDisp: return d16;
+    case Mode::Index: case Mode::PcIndex: return d8;
+    case Mode::AbsW: return aw;
+    case Mode::AbsL: return al;
+    default: return 0;
+    }
+}
+struct Cycles {
+    unsigned base = 0;  // added after the body
+    std::string pre;    // before the body (operands the body may change)
+    std::string dyn;    // after the body: data-dependent time
+    int taken = 0;      // Bcc: extra when the branch is taken
+    bool known = true;
+};
+Cycles cycles_of(const Insn &in) {
+    Cycles c;
+    const unsigned sz = in.size;
+    const bool l = sz == 4;
+    const Ea &s = in.src, &d = in.dst;
+    switch (in.op) {
+    case Op::Move: c.base = 4 + ea_time(s, sz) + move_dst(d, sz); break;
+    case Op::Movea: c.base = 4 + ea_time(s, sz); break;
+    case Op::Moveq: case Op::Nop: case Op::Ext: case Op::Swap: c.base = 4; break;
+    case Op::Lea: c.base = control(s, 4, 8, 12, 8, 12); break;
+    case Op::Pea: c.base = control(s, 12, 16, 20, 16, 20); break;
+    case Op::Clr: case Op::Not: case Op::Neg: case Op::Negx:
+        c.base = d.mode == Mode::Dn ? (l ? 6 : 4) : (l ? 12 : 8) + ea_time(d, sz); break;
+    case Op::Tst: c.base = 4 + ea_time(s, sz); break;
+    case Op::Add: case Op::Sub: case Op::And: case Op::Or:
+        if (d.mode == Mode::Dn) c.base = l ? 6 + ea_time(s, sz) + (reg_or_imm(s) ? 2 : 0) : 4 + ea_time(s, sz);
+        else c.base = (l ? 12 : 8) + ea_time(d, sz);
+        break;
+    case Op::Eor: c.base = d.mode == Mode::Dn ? (l ? 8 : 4) : (l ? 12 : 8) + ea_time(d, sz); break;
+    case Op::Cmp: c.base = (l ? 6 : 4) + ea_time(s, sz); break;
+    case Op::Cmpa: c.base = 6 + ea_time(s, sz); break;
+    case Op::Adda: case Op::Suba: c.base = l ? 6 + ea_time(s, sz) + (reg_or_imm(s) ? 2 : 0) : 8 + ea_time(s, sz); break;
+    case Op::Addi: case Op::Subi: case Op::Ori: case Op::Eori:
+        c.base = d.mode == Mode::Dn ? (l ? 16 : 8) : (l ? 20 : 12) + ea_time(d, sz); break;
+    case Op::Andi: c.base = d.mode == Mode::Dn ? (l ? 14 : 8) : (l ? 20 : 12) + ea_time(d, sz); break;
+    case Op::Cmpi: c.base = d.mode == Mode::Dn ? (l ? 14 : 8) : (l ? 12 : 8) + ea_time(d, sz); break;
+    case Op::Addq: case Op::Subq:
+        c.base = d.mode == Mode::Dn ? (l ? 8 : 4) : d.mode == Mode::An ? 8 : (l ? 12 : 8) + ea_time(d, sz); break;
+    case Op::Btst:
+        c.base = d.mode == Mode::Dn ? (s.mode == Mode::Imm ? 10 : 6) : (s.mode == Mode::Imm ? 8 : 4) + ea_time(d, 1); break;
+    case Op::Bset: case Op::Bchg:
+        c.base = d.mode == Mode::Dn ? (s.mode == Mode::Imm ? 12 : 8) : (s.mode == Mode::Imm ? 12 : 8) + ea_time(d, 1); break;
+    case Op::Bclr:
+        c.base = d.mode == Mode::Dn ? (s.mode == Mode::Imm ? 14 : 10) : (s.mode == Mode::Imm ? 12 : 8) + ea_time(d, 1); break;
+    case Op::Asl: case Op::Asr: case Op::Lsl: case Op::Lsr: case Op::Roxl: case Op::Roxr: case Op::Rol: case Op::Ror:
+        if (s.mode == Mode::None) c.base = 8 + ea_time(d, 2);
+        else if (s.mode == Mode::Imm) c.base = (l ? 8 : 6) + 2 * s.imm;
+        else {
+            c.base = l ? 8 : 6;
+            c.pre = "const uint32_t cyc_n = D[" + std::to_string(s.reg) + "] & 63u; ";
+            c.dyn = "s.count += 2u * cyc_n; ";
+        }
+        break;
+    case Op::Mulu: case Op::Muls:
+        c.base = 38 + ea_time(s, 2);
+        if (s.mode == Mode::Imm) {
+            const uint32_t v = in.op == Op::Mulu ? (s.imm & 0xffff) : ((s.imm << 1) ^ s.imm) & 0xffff;
+            c.base += 2 * unsigned(__builtin_popcount(v));
+        } else if (s.mode == Mode::Dn) {
+            const std::string r = "D[" + std::to_string(s.reg) + "]";
+            c.pre = in.op == Op::Mulu ? "const uint32_t cyc_n = " + r + " & 0xffffu; "
+                                      : "const uint32_t cyc_n = ((" + r + " << 1) ^ " + r + ") & 0xffffu; ";
+            c.dyn = "s.count += 2u * uint32_t(__builtin_popcount(cyc_n)); ";
+        } else c.base += 16; // a memory operand: half its bits (none in this program)
+        break;
+    case Op::Divu: c.base = 140 + ea_time(s, 2); break; // worst case (none in this program)
+    case Op::Divs: c.base = 158 + ea_time(s, 2); break;
+    case Op::Exg: c.base = 6; break;
+    case Op::Scc:
+        if (d.mode == Mode::Dn) { c.base = 4; c.dyn = "if (snd::cond(c, " + std::to_string(in.cond) + ")) s.count += 2u; "; }
+        else c.base = 8 + ea_time(d, 1);
+        break;
+    case Op::Dbcc: c.dyn = "s.count += snd::cond(c, " + std::to_string(in.cond) + ") ? 12u : br ? 10u : 14u; "; break;
+    case Op::Bcc: c.base = in.length == 2 ? 8 : 12; c.taken = 10 - int(c.base); break;
+    case Op::Bra: c.base = 10; break;
+    case Op::Bsr: c.base = 18; break;
+    case Op::Jsr: c.base = control(s, 16, 18, 22, 18, 20); break;
+    case Op::Jmp: c.base = control(s, 8, 10, 14, 10, 12); break;
+    case Op::Rts: c.base = 16; break;
+    case Op::Rte: case Op::Rtr: c.base = 20; break;
+    case Op::MoveToSr: case Op::MoveToCcr: c.base = 12 + ea_time(s, 2); break;
+    case Op::MoveFromSr: c.base = d.mode == Mode::Dn ? 6 : 8 + ea_time(d, 2); break;
+    case Op::AndiSr: case Op::OriSr: case Op::EoriSr: case Op::AndiCcr: case Op::OriCcr: case Op::EoriCcr: c.base = 20; break;
+    case Op::Movem: {
+        const unsigned n = unsigned(__builtin_popcount(in.mask)) * (sz == 4 ? 8 : 4);
+        if (in.to_mem) c.base = (d.mode == Mode::PreDec ? 8 : control(d, 8, 12, 14, 12, 16)) + n;
+        else c.base = (s.mode == Mode::PostInc ? 12 : control(s, 12, 16, 18, 16, 20)) + n;
+        break;
+    }
+    case Op::Link: c.base = 16; break;
+    case Op::Unlk: c.base = 12; break;
+    case Op::Cmpm: c.base = l ? 20 : 12; break;
+    default: c.known = false; c.base = 8; break;
+    }
+    return c;
+}
+
 struct Emitter {
     const std::set<uint32_t> *addrs;
     std::ostringstream o;
     uint64_t native = 0;
     std::vector<std::string> missing;
+    bool cycles = false; // --cycles
 
     std::string jump(uint32_t t) const {
         if (addrs->count(t)) return "goto " + lbl(t) + ";";
@@ -388,7 +530,17 @@ struct Emitter {
         ++native;
         // the exit (a branch) runs after the count, inside the block so it
         // sees the body's locals
-        line("{ " + b.code + "++s.count; " + exit + (exit.empty() ? "" : " ") + "}");
+        std::string count = "++s.count; ", pre;
+        if (cycles) {
+            const Cycles cy = cycles_of(in);
+            if (!cy.known) return unsupported(in);
+            pre = cy.pre;
+            count = "s.count += " + std::to_string(cy.base) + "u; " + cy.dyn;
+            if (in.op == Op::Bcc)
+                exit = "if (snd::cond(c, " + std::to_string(in.cond) + ")) { s.count " + (cy.taken < 0 ? "-= " : "+= ") +
+                       std::to_string(std::abs(cy.taken)) + "u; " + jump(in.target) + " }";
+        }
+        line("{ " + pre + b.code + count + exit + (exit.empty() ? "" : " ") + "}");
         return falls;
     }
 };
@@ -406,13 +558,15 @@ std::vector<uint8_t> load(const std::string &path) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: m2sndrecomp SOUND_PROGRAM.bin OUT.cpp [--seeds FILE]\n");
+        std::fprintf(stderr, "usage: m2sndrecomp SOUND_PROGRAM.bin OUT.cpp [--seeds FILE] [--cycles]\n");
         return 2;
     }
     const std::vector<uint8_t> img = load(argv[1]);
     std::vector<uint32_t> seeds;
+    bool cycles = false;
     for (int i = 3; i < argc; ++i)
-        if (!std::strcmp(argv[i], "--seeds") && i + 1 < argc) {
+        if (!std::strcmp(argv[i], "--cycles")) cycles = true;
+        else if (!std::strcmp(argv[i], "--seeds") && i + 1 < argc) {
             std::ifstream f(argv[++i]);
             std::string l;
             while (std::getline(f, l))
@@ -432,7 +586,7 @@ int main(int argc, char **argv) {
 
     std::set<uint32_t> addrs;
     for (const auto &[a, in] : r.insns) addrs.insert(a);
-    Emitter em{&addrs, {}, 0, {}};
+    Emitter em{&addrs, {}, 0, {}, cycles};
     em.o << "// Generated by m2sndrecomp. Derived from the game: never commit.\n"
          << "#include \"runtime/snd_gen_support.h\"\n\n#include <algorithm>\n#include <iterator>\n\nnamespace sndgen {\n\n"
          << "void run(Env &e) {\n    snd::Cpu68k &c = e.c;\n    snd::Sched &s = e.s;\n"

@@ -23,7 +23,9 @@ int nm_sfx_init(const char *root) { (void)root; ++sfx_inits; return 1; }
 void nm_sfx_command(uint32_t command) { (void)command; ++sfx_commands; }
 void nm_sfx_update(void) { ++sfx_updates; }
 /* The phrase packs: what the loader hands over (the bank stays until the release, as sfx.c holds it). */
-static unsigned sfx_packs, sfx_pack_releases, sfx_pack_settling;
+static unsigned sfx_packs, sfx_pack_releases, sfx_pack_retires, sfx_pack_cuts, sfx_pack_settling;
+static int sfx_pack_cut_settles; /* a cut ends the settling and gives the room back (nm_sound_test_room) */
+static void nm_sound_test_room(void);
 static int sfx_pack_loading;
 static unsigned sfx_pack_track;
 static afx_bank_t sfx_pack_bank;
@@ -32,7 +34,9 @@ int nm_sfx_pack(unsigned track, const afx_bank_t *bank, const unsigned char *dsx
     sfx_pack_track = track; sfx_pack_bank = *bank; ++sfx_packs;
     return size == 120 && !memcmp(dsx, "DSX1", 4);
 }
-void nm_sfx_pack_release(void) { ++sfx_pack_releases; if (sfx_pack_bank.asset) (void)afx_bank_release(&sfx_pack_bank); }
+void nm_sfx_pack_retire(void) { ++sfx_pack_retires; if (sfx_pack_bank.asset) (void)afx_bank_release(&sfx_pack_bank); }
+void nm_sfx_pack_cut(void) { ++sfx_pack_cuts; if (sfx_pack_cut_settles) { sfx_pack_settling = 0; nm_sound_test_room(); } }
+void nm_sfx_pack_release(void) { ++sfx_pack_releases; nm_sfx_pack_cut(); nm_sfx_pack_retire(); }
 int nm_sfx_pack_settling(void) { if (!sfx_pack_settling) return 0; --sfx_pack_settling; return 1; }
 void nm_sfx_pack_loading(int on) { sfx_pack_loading = on; }
 void nm_sfx_shutdown(void (*wait)(unsigned)) { if (wait) wait(0); ++sfx_shutdowns; }
@@ -93,6 +97,7 @@ int afx_init(const void *firmware, uint32_t size) {
 int afx_asset_reserve(uint32_t count) { ++fake.calls; fake.reserved = count; return 0; }
 void afx_shutdown(void) { ++fake.calls; ++fake.shutdowns; fake.up = 0; fake.end = NULL; }
 void afx_set_end_callback(afx_end_callback_t callback, void *user) { ++fake.calls; fake.end = callback; fake.end_user = user; }
+static void nm_sound_test_room(void) { fake.aica_free = 0; }
 int afx_mem_stats(afx_mem_stats_t *s) {
     if (busy_now()) return -AFX_BUSY;
     memset(s, 0, sizeof(*s)); s->total_bytes = 2000000;
@@ -474,18 +479,32 @@ int main(void) {
     snprintf(path, sizeof(path), "%ssfx/t03.afb", root); write_bank(path, 2000);
     snprintf(path, sizeof(path), "%ssfx/t03.dsx", root); write_table(path);
     want(5, 0); frames(1); until_playing(40);
-    const unsigned packs = sfx_packs;
+    const unsigned packs = sfx_packs, cuts = sfx_pack_cuts;
     sfx_pack_settling = 5;
     nm_sound_command(0xae1007); /* THE KING OF SPEED */
     expect(sfx_pack_loading == 1, "a new track wanted: phrase requests wait for its pack");
     frames(1); until_playing(200);
+    expect(sfx_pack_cuts == cuts + 5, "a pack still settling gives way to the next pack: its phrases are cut (%u cuts)", sfx_pack_cuts - cuts);
     expect(sound.state == SOUND_PLAYING && sound.track == 3 && sfx_packs == packs + 1 && sfx_pack_track == 3 &&
            sfx_pack_bank.asset == 8 && sfx_pack_bank.bytes == 2000 && fake.packs_live == 1 && fake.music_after_pack &&
            !sfx_pack_loading && !sfx_pack_settling && !fake.bad_data,
            "the pack loads first and is handed over, then the recording plays (state %d, %u packs, settling %u)",
            sound.state, sfx_packs - packs, sfx_pack_settling);
+    /* The finish: the winner's phrase is sent with the finish music, a track without a pack. It plays to its end. */
+    const unsigned stops = sfx_pack_cuts, releases = sfx_pack_releases, retires = sfx_pack_retires;
+    sfx_pack_settling = 3;
     want(5, 0); frames(1); until_playing(40);
     expect(sound.track == 5 && !fake.packs_live && !sfx_pack_bank.asset, "the pack goes with its track");
+    expect(sfx_pack_retires == retires + 1 && sfx_pack_cuts == stops && sfx_pack_releases == releases && sfx_pack_settling == 3,
+           "retired, not cut: a phrase still sounding plays on beside a track that has room (%u cuts, %u releases)",
+           sfx_pack_cuts - stops, sfx_pack_releases - releases);
+    /* A recording with no room while the retired pack's phrase holds its RAM: the phrase gives way, the PCM8 bank fits. */
+    fake.aica_free = 2500; sfx_pack_cut_settles = 1;
+    want(4, 1); frames(1); until_playing(60);
+    expect(sound.state == SOUND_PLAYING && sound.track == 4 && fake.stream_size == 3000 && sfx_pack_cuts == stops + 1 && !sfx_pack_settling,
+           "no room beside a retired pack: its phrase is cut once and the PCM8 bank loads (bank %u, %u cuts)", fake.stream_size, sfx_pack_cuts - stops);
+    sfx_pack_cut_settles = 0; fake.aica_free = 0;
+    want(5, 0); frames(1); until_playing(40);
     want(3, 1); frames(1);
     for (unsigned i = 0; i < 200 && !load.pack_bank.asset; ++i) frame(8000);
     expect(sound.state == SOUND_LOADING && load.pack && load.pack_bank.asset == 8 && fake.packs_live == 1,

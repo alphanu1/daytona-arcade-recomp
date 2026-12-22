@@ -33,7 +33,11 @@ public:
     static constexpr uint32_t kBaud = 31250;          // MIDI-rate serial line from the i960
     static constexpr uint32_t kByteBits = 10;         // start, 8 data, stop
 
-    SoundBoard(const std::vector<uint8_t> &program, const std::vector<uint8_t> &pcm1, const std::vector<uint8_t> &pcm2);
+    // ips: the schedule's counts a second of board time; kCycles with code from m2sndrecomp --cycles (the count
+    // is then 68000 clock cycles, and interrupt entry costs 44).
+    static constexpr uint64_t kCycles = 10000000;
+    SoundBoard(const std::vector<uint8_t> &program, const std::vector<uint8_t> &pcm1, const std::vector<uint8_t> &pcm2,
+               uint64_t ips = kIps);
 
     // Command bytes the i960 wrote to its UART; they arrive one line-time
     // apart from now on.
@@ -57,6 +61,7 @@ public:
     // fixed slots).
     int voice_channel(unsigned chip, uint8_t slot) const;
     const std::vector<uint8_t> &ram() const { return cpu_.ram; } // the 68000's work RAM, 0xf00000 on (tests)
+    uint64_t ips() const { return ips_; }
     size_t bytes_received() const { return received_; }
 
     // Devices (the 68000's view)
@@ -70,10 +75,11 @@ private:
     void run_to(uint64_t count);
     void render_fm_to(uint64_t count);
     void render_pcm_to(uint64_t count);
-    uint64_t ym_clock_at(uint64_t count) const { return count * kYmClock / kIps; }
+    uint64_t ym_clock_at(uint64_t count) const { return count * kYmClock / ips_; }
     void rx_arrive(uint8_t byte);
 
     std::vector<uint8_t> program_, pcm1_rom_, pcm2_rom_;
+    uint64_t ips_;
     Cpu68k cpu_;
     Sched sched_{cpu_};
     sndgen::Env env_{cpu_, sched_};

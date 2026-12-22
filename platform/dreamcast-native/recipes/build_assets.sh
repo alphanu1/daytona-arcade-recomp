@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 # Rebuild every ROM-derived input of the recommended Dreamcast build from your own ROM set.
 #
-#   zsh platform/dreamcast-native/recipes/build_assets.sh ROM OUTDIR (--music ARCHIVE | --no-music) [--elf] [--check] [--variants LIST]
+#   zsh platform/dreamcast-native/recipes/build_assets.sh ROM OUTDIR (--music ARCHIVE | --music-from-rom | --no-music) [--elf] [--check] [--variants LIST]
 #                                                [--host-build DIR] [--keep] [--jobs N] [--face-group N]
 #
 # ROM      daytona93 ROM set (.zip or .7z, MAME layout; the sound ROMs are not needed), or a directory that already
@@ -9,13 +9,15 @@
 # OUTDIR   new or partly built output directory (each finished step leaves OUTDIR/stamps/STEP; a rerun skips those).
 # --music ARCHIVE  the soundtrack: vgmrips' Daytona USA pack (not in the ROM set; a browser download, see build_music.sh,
 #          which this runs as the step "music", about 15 s; it needs platform/dreamcast-native/scripts/fetch_aicaflow.sh run once). Every asset
-#          set gets music/tNN.afb and tNN.afx (tNN.afm for the songs t03-t05) of the 45 tracks, the files the ELF reads. One of --music and --no-music
-#          is required, unless an earlier run of OUTDIR finished the step "music".
+#          set gets music/tNN.afb and tNN.afx (tNN.afm for the songs t03-t05) of the 45 tracks, the files the ELF reads. One of --music, --music-from-rom
+#          and --no-music is required, unless an earlier run of OUTDIR finished the step "music".
+# --music-from-rom  the soundtrack from ROM (a .zip) instead: build_music.sh --from-rom, about a minute; it also
+#          needs extern/ymfm (scripts/setup.py). Its music rows are checked by build_music.sh, not expected.sha256.
 # --no-music  asset sets without music/ (the game runs silent); their music rows are reported as one line.
 #          The sound effects (the step "sfx", build_sfx.sh, about 30 s) come from the ROM set's sound ROMs: every
 #          set gets sfx/race.afb and race.dsx when ROM is a .zip; from a directory of images they are left out.
 # --elf    also build the default stage 6 ELFs (scripted fast race with render statistics and drop log; the same for
-#          the manual race; controller).
+#          the manual race; controller; play, the game from the attract, with the game build's variables GAME_VARS).
 # --check  with --elf: run the Dreamcast `check` target as well (host tests and the heap budget of the asset set).
 # --variants LIST  comma-separated candidate sets not chosen yet: ssfar4d (ssfar4c + Sonic rock and
 #          rock moss baked into opaque faces), ssfar4bf3 (ssfar4b + the three-level catch fence, with mip chains on
@@ -44,7 +46,8 @@
 #                            rule, specs/ssfar4f.json: every stipple panel at full density at every distance); since 16
 #                            October the infield grass 6924 and the aprons 6664 are not super-sampled (rule "verges":
 #                            the edge strip 6686 only); since 17 October the slot machine's spinning reels are (rule
-#                            "reels")
+#                            "reels"); with the game build's render-only files world.dws, courseN-world.dws (the
+#                            window's cells as spans) and far.dfd, courseN-far.dfd (far direct), made for its world packs
 #   OUTDIR/assets-ssfar4eu/  the set before it: ssfar4e + every sign of the sign sheet super-sampled
 #                            (specs/ssfar4eu.json) and no mip chain on any super-sampled sign word; three-level fence
 #   OUTDIR/assets-ssfar4e/   the set before that: ssfar4cf3r with the rubber streaks kept on or above the road and lifted
@@ -72,14 +75,15 @@ REPO=${RC:h:h:h}
 DN=$REPO/platform/dreamcast-native
 T=$DN/tools
 
-usage() { sed -n '2,58p' $RC/build_assets.sh | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,68p' $RC/build_assets.sh | sed 's/^# \{0,1\}//'; exit 2; }
 (( $# >= 2 )) || usage
 ROM=${1:A}; OUT=${2:A}; shift 2
-ELF=0; CHECK=0; KEEP=0; HOSTBUILD=""; MUSIC=""; NOMUSIC=0; VARIANTS=(); FACE_GROUP=8; JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+ELF=0; CHECK=0; KEEP=0; HOSTBUILD=""; MUSIC=""; FROMROM=0; NOMUSIC=0; VARIANTS=(); FACE_GROUP=8; JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
 while (( $# )); do
   case $1 in
     --elf) ELF=1;;
     --music) MUSIC=${2:A}; shift;;
+    --music-from-rom) FROMROM=1;;
     --no-music) NOMUSIC=1;;
     --check) CHECK=1;;
     --keep) KEEP=1;;
@@ -93,14 +97,19 @@ while (( $# )); do
 done
 for v in $VARIANTS; do [[ $v == (ssfar4d|ssfar4bf3|ssfar4cf0|ssfar4cf3r|ssfar4eu|ssfar4f) ]] || { print -u2 -r -- "unknown variant $v (ssfar4d, ssfar4bf3, ssfar4cf0, ssfar4cf3r, ssfar4eu, ssfar4f)"; exit 2; }; done
 [[ -e $ROM ]] || { print -u2 -r -- "ROM $ROM not found"; exit 2; }
-if (( NOMUSIC )); then
-  [[ -z $MUSIC ]] || { print -u2 -r -- "--music and --no-music exclude each other"; exit 2; }
+if (( NOMUSIC + FROMROM + (${#MUSIC} > 0) > 1 )); then
+  print -u2 -r -- "--music, --music-from-rom and --no-music exclude each other"; exit 2
+elif (( NOMUSIC )); then
+  :
+elif (( FROMROM )); then
+  [[ $ROM == *.zip ]] || { print -u2 -r -- "--music-from-rom needs the ROM set as a .zip (its sound ROMs)"; exit 2; }
+  [[ -f $REPO/extern/aicaflow/dependencies/AICAforge/Makefile ]] || { print -u2 -r -- "no AICAflow/AICAforge in extern/aicaflow: run platform/dreamcast-native/scripts/fetch_aicaflow.sh"; exit 2; }
 elif [[ -n $MUSIC ]]; then
   [[ -f $MUSIC ]] || { print -u2 -r -- "music archive $MUSIC not found (vgmrips' Daytona USA pack: see build_music.sh)"; exit 2; }
   [[ -f $REPO/extern/aicaflow/dependencies/AICAforge/Makefile ]] || { print -u2 -r -- "no AICAflow/AICAforge in extern/aicaflow: run platform/dreamcast-native/scripts/fetch_aicaflow.sh"; exit 2; }
 elif [[ ! -e $OUT/stamps/music ]]; then
-  print -u2 -r -- "the soundtrack is not in the ROM set: pass --music ARCHIVE (vgmrips' Daytona USA pack, a browser download:"
-  print -u2 -r -- "see platform/dreamcast-native/recipes/build_music.sh) or --no-music for asset sets without music (the game runs silent)"
+  print -u2 -r -- "pass --music ARCHIVE (vgmrips' Daytona USA pack, a browser download: see platform/dreamcast-native/recipes/build_music.sh),"
+  print -u2 -r -- "--music-from-rom (the same music made from the ROM set) or --no-music for asset sets without music (the game runs silent)"
   exit 2
 fi
 
@@ -111,6 +120,10 @@ if ! command -v pvrtex >/dev/null || (( ELF )); then
 fi
 command -v pvrtex >/dev/null || { print -u2 -r -- "pvrtex not on PATH after sourcing $ENDJINN_ROOT/environ.sh"; exit 2; }
 python3 -c 'import numpy, PIL' 2>/dev/null || { print -u2 -r -- "python3 needs numpy and Pillow"; exit 2; }
+# expected.sha256 is of numpy 2.4 (Python 3.13): numpy 2.5 rounds some world objects' coordinates and normals in their
+# last bit (prepare_world_objects.py sources), so world.dnm, course1-world.dnm and the world spans differ from it.
+NUMPY=$(python3 -c 'import numpy, sys; print(numpy.__version__, sys.version.split()[0])')
+[[ $NUMPY == 2.4.* ]] || print -r -- "-- note: python3 $(command -v python3) has numpy ${NUMPY% *} (Python ${NUMPY#* }); expected.sha256 is of numpy 2.4"
 
 mkdir -p $OUT/stamps $OUT/logs $OUT/work $OUT/headers
 X=$OUT/work/export; W=$OUT/work; HD=$OUT/headers
@@ -159,11 +172,15 @@ TRAPEXIT() { local p; for p in ${(v)BG}; do pkill -P $p 2>/dev/null; kill $p 2>/
 # ---------------------------------------------------------------------------------------------------- music
 # The soundtrack first: it needs no host tool, and a bad archive or a missing AICAflow fails in seconds.
 MU=$W/music
-DESC_music="soundtrack: build_music.sh on vgmrips' pack (AICAforge afx_vgm, PCM8) -> OUTDIR/work/music/music"
-music() { fresh $MU; zsh $RC/build_music.sh $MUSIC $MU; }
+DESC_music="soundtrack: build_music.sh on vgmrips' pack or, --music-from-rom, the ROM set (AICAforge afx_vgm, PCM8) -> OUTDIR/work/music/music"
+MV=$W/music-vgm  # --music-from-rom: the rendered logs and their map, for music_adpcm (ROM-derived)
+music() {
+  fresh $MU
+  if (( FROMROM )); then zsh $RC/build_music.sh --from-rom $ROM $MU --keep-vgm $MV; else zsh $RC/build_music.sh $MUSIC $MU; fi
+}
 if (( ! NOMUSIC )); then
-  if [[ -n $MUSIC ]]; then step music music; else print -r -- "-- music: done earlier"; fi
-  [[ -f $MU/music/t45.afx ]] || { print -u2 -r -- "no $MU/music: delete $OUT/stamps/music and pass --music ARCHIVE"; exit 2; }
+  if [[ -n $MUSIC ]] || (( FROMROM )); then step music music; else print -r -- "-- music: done earlier"; fi
+  [[ -f $MU/music/t45.afx ]] || { print -u2 -r -- "no $MU/music: delete $OUT/stamps/music and pass --music ARCHIVE or --music-from-rom"; exit 2; }
 fi
 # The race pieces of Advanced (t04, Let's Go Away) and Expert (t05, Sky High) do not fit the AICA RAM in PCM8 beside the
 # effects' race bank (1,616,201 and 1,818,799 bytes of bank and flow against 1,586,784 left of 2,072,768): an ADPCM
@@ -173,19 +190,24 @@ DESC_music_adpcm="race music of Advanced and Expert in ADPCM (t04, t05; afx_vgm 
 music_adpcm() {
   local vgm=$REPO/extern/aicaflow/dependencies/AICAforge/build/afx_vgm validate=$REPO/extern/aicaflow/driver/build/afx_validate
   fresh $MA; mkdir -p $MA/vgz $MA/music
-  unzip -q -j $MUSIC '04 *.vgz' '05 *.vgz' -d $MA/vgz
-  local src
-  for src in $MA/vgz/*.vgz; do
+  local src map=$RC/music.afbm
+  if (( FROMROM )); then
+    [[ -f $MV/music.afbm ]] || { print -u2 -r -- "no $MV: delete $OUT/stamps/music and rerun"; return 1; }
+    cp $MV/0[45]\ *.vgm $MA/vgz/; map=$MV/music.afbm
+  else
+    unzip -q -j $MUSIC '04 *.vgz' '05 *.vgz' -d $MA/vgz
+  fi
+  for src in $MA/vgz/*.vg[mz]; do
     local num=${${src:t:r}%% *}
-    $vgm $src $MA/music/t$num.afm --adpcm --map $RC/music.afbm  # songs, trimmed, as recipes/music.afbm says
+    $vgm $src $MA/music/t$num.afm --adpcm --map $map  # songs, trimmed, as recipes/music.afbm says
     $validate $MA/music/t$num.afm
   done
   rm -rf $MA/vgz $MA/music/*.afc(N) $MA/music/*.afv(N)
   ls -l $MA/music
 }
 if (( ! NOMUSIC )); then
-  if [[ -n $MUSIC || -e $OUT/stamps/music_adpcm ]]; then step music_adpcm music_adpcm
-  else print -r -- "-- music_adpcm: needs --music ARCHIVE (the asset sets get no music/adpcm/)"; fi
+  if [[ -n $MUSIC || -e $OUT/stamps/music_adpcm ]] || (( FROMROM )); then step music_adpcm music_adpcm
+  else print -r -- "-- music_adpcm: needs --music ARCHIVE or --music-from-rom (the asset sets get no music/adpcm/)"; fi
 fi
 
 # ---------------------------------------------------------------------------------------------------- sound effects
@@ -634,6 +656,107 @@ DESC_course1_actors="Expert's world actors against their original ticks on the i
 course1_actors() { $M $R 3000 --inputs $INPUTS1 --check-native-expert-actors $P/drive.dnd $P1/course1.dnc | grep -E '^(expert_actor|native_expert_actors)'; }
 step course1_actors course1_actors
 
+# ---------------------------------------------------------------------------------------------------- world spans, far direct
+# The render-only files of the game build (make-vars.txt, GAME_VARS: NATIVE_WORLD_SPANS=1 NATIVE_FAR_DIRECT=1): the cell
+# meshes of the arcade's 5x5 window as precomputed spans (world.dws, courseN-world.dws; tools/world_spans.py) and what each
+# section of road sees past the window as precomputed strips (far.dfd, courseN-far.dfd; tools/far_direct.py). They name
+# the faces and vertices of the recommended set's world packs, so only assets-ssfar4f gets them. Nothing gameplay reads
+# changes; an ELF without the two variables opens neither. The chain, all offline on the host:
+#   far_poses.c (STEP 4)                                              -> poses-drv-cC.txt (far_direct.py's eyes, POSES)
+#   far_visibility.c FAR_SIDES=0, every route, by section             -> cC-partK.fvs (the far-list study's analysis)
+#   far_blocks.py (the far-list settings below)                       -> split world packs, their DNV, the far lists (DNF)
+#   far_visibility.c as the game draws, one route a run, FAR_OBJECTS_OUT -> cC-rR.fvs, cC-rR.fvo
+#   far_direct.py on the split packs, the DNF and the per-route files -> far.dfd, course1-far.dfd, course2-far.dfd
+#   world_spans.py on the recommended set                             -> world.dws, course1-world.dws, course2-world.dws
+FD=$W/far
+NAMES_WORLD=(world course1-world course2-world); NAMES_DNV=(scenery course1 course2)
+DESC_far_inputs="far visibility (tools/far_visibility.c: every route by section for the far lists, one route a run with the world objects for far direct) and driving poses (tools/far_poses.c)"
+far_inputs() {
+  local c r k q a b n i=0 parts=(2 6 3) pids=()
+  fresh $FD; mkdir -p $FD/src $FD/bin $FD/poses $FD/vis-lists $FD/vis
+  # the recommended set's course files under their names in the set (the tools' SOURCE)
+  ln -s $P/drive.dnd $P/scenery.dnv $P/course0-route?.dnp $P1/course1.dnv $P1/course1-route?.dnp $P2/course2.dnv \
+     $P2/course2-route?.dnp $FD/src/
+  ln -s $G/packs/world-ssfar4f-strips.dnm $FD/src/world.dnm; ln -s $G/packs/world-ssfar4f-mip.dnt $FD/src/world.dnt
+  for c in 1 2; do
+    ln -s ${(P)${:-G$c}}/packs/course$c-world-strips.dnm $FD/src/course$c-world.dnm
+    ln -s ${(P)${:-G$c}}/packs/course$c-world-mip.dnt $FD/src/course$c-world.dnt
+  done
+  ( cd $DN && cc -O2 -ffp-contract=off -std=gnu2x -Iinclude -I$HD/race-start-data -include include/finite.h tools/far_visibility.c \
+       code/{meshpack,visibility,path,nm_mem,drive,geometry,contact,road}.c -lm -o $FD/bin/far_visibility )
+  cc -std=c11 -O2 -fno-fast-math -ffp-contract=off -I$DN/include -I$HD/race-start-data $DN/tools/far_poses.c \
+     $DN/code/{drive,visibility,path,contact}.c -lm -o $FD/bin/far_poses
+  local s=$FD/src v=$FD/bin/far_visibility
+  for c in 0 1 2; do $FD/bin/far_poses $s/drive.dnd $s/$NAMES_DNV[c+1].dnv $c 4 $FD/poses/poses-drv-c$c.txt $s/course$c-route{0..7}.dnp; done
+  for c in 0 1 2; do
+    n=$(python3 -c 'import struct,sys; print((struct.unpack_from("<I",open(sys.argv[1],"rb").read(),16)[0]+7)//8)' $s/course$c-route0.dnp)
+    # The far-list analysis of 24 November: every face, both sides, all eight routes in one run, the sections in parts
+    # (far_blocks.py merges them; the split is the study's).
+    for k in {0..$((parts[c+1]-1))}; do
+      a=$((n*k/parts[c+1])); b=$((n*(k+1)/parts[c+1]))
+      FAR_SIDES=0 $v $s/drive.dnd $s/$NAMES_WORLD[c+1].dnm $s/$NAMES_DNV[c+1].dnv $c 8 2 4 $a $b $FD/vis-lists/c$c-part$k.fvs \
+         $s/course$c-route{0..7}.dnp & pids+=($!)
+      (( (++i)%JOBS )) || { for q in $pids; do wait $q; done; pids=() }
+    done
+    # As the game draws (one-sided faces from their front, layers, cutouts), with the world objects, one route a run.
+    for r in {0..7}; do
+      FAR_OBJECTS_OUT=$FD/vis/c$c-r$r.fvo FAR_ROUTE0=$s/course$c-route0.dnp $v $s/drive.dnd $s/$NAMES_WORLD[c+1].dnm \
+         $s/$NAMES_DNV[c+1].dnv $c 8 2 4 0 $n $FD/vis/c$c-r$r.fvs $s/course$c-route$r.dnp & pids+=($!)
+      (( (++i)%JOBS )) || { for q in $pids; do wait $q; done; pids=() }
+    done
+  done
+  for q in $pids; do wait $q; done
+  wc -l $FD/poses/*.txt; ls $FD/vis-lists $FD/vis | wc -l
+}
+DESC_far_lists="far lists (tools/far_blocks.py): each course's world split into base meshes and far blocks, the lists far direct starts from"
+# The far-list settings of the lists far direct was tuned on (24 November): Beginner with a section budget of 900 faces,
+# Advanced without a budget, Expert with larger groups and blocks, threshold 12 and a budget of 600.
+far_lists() {
+  local d=$FD/split s=$FD/src c pids=()
+  fresh $d; mkdir -p $d
+  FAR_GAP=4 FAR_VISIBLE_FACES=1 FAR_OBJECT_FACES=96 FAR_THRESHOLD=4 FAR_BLOCK_FACES=64 FAR_WASTE=0.5 FAR_GROUP_FACES=8 FAR_BUDGET=900 \
+    python3 $T/far_blocks.py $s/world.dnm $s/scenery.dnv $s/course0-route0.dnp 8 $d/world.dnm $d/scenery.dnv $d/far.dnf \
+    $FD/vis-lists/c0-part*.fvs > $d/c0.log & pids+=($!)
+  FAR_GAP=4 FAR_OBJECT_FACES=96 FAR_THRESHOLD=12 FAR_BLOCK_FACES=64 FAR_WASTE=1.0 FAR_GROUP_FACES=64 FAR_BUDGET=600 \
+    python3 $T/far_blocks.py $s/course1-world.dnm $s/course1.dnv $s/course1-route0.dnp 8 $d/course1-world.dnm $d/course1.dnv \
+    $d/course1-far.dnf $FD/vis-lists/c1-part*.fvs > $d/c1.log & pids+=($!)
+  FAR_GAP=4 FAR_VISIBLE_FACES=1 FAR_OBJECT_FACES=96 FAR_THRESHOLD=4 FAR_BLOCK_FACES=64 FAR_WASTE=0.5 FAR_GROUP_FACES=8 FAR_BUDGET=0 \
+    python3 $T/far_blocks.py $s/course2-world.dnm $s/course2.dnv $s/course2-route0.dnp 8 $d/course2-world.dnm $d/course2.dnv \
+    $d/course2-far.dnf $FD/vis-lists/c2-part*.fvs > $d/c2.log & pids+=($!)
+  for c in $pids; do wait $c; done
+  for c in 0 1 2; do tail -1 $d/c$c.log; done
+  # far_direct.py reads the split set's materials: the unsplit packs' (far_blocks.py changes no material)
+  ln -s $s/world.dnt $s/course1-world.dnt $s/course2-world.dnt $d/
+}
+DESC_far_direct="far direct (tools/far_direct.py): far.dfd, course1-far.dfd, course2-far.dfd for assets-ssfar4f"
+# Every block whose faces a section sees from 1 pixel, faces no pose of a listing section sees dropped, a face seen from
+# the section or a neighbour (SEEN 1); Expert indexed (the unsplit pack's vertices) and its faces from 3 pixels (its load).
+far_direct() {
+  local d=$FD/direct c pids=() x=(FAR_DIRECT_THRESHOLD=1 FAR_DIRECT_DROP=1 FAR_DIRECT_SEEN=1)
+  fresh $d; mkdir -p $d
+  env $x POSES=$FD/poses/poses-drv-c0.txt python3 $T/far_direct.py 0 $FD/split $FD/split/far.dnf $FD/src $FD/vis $d > $d/c0.log & pids+=($!)
+  env $x POSES=$FD/poses/poses-drv-c2.txt python3 $T/far_direct.py 2 $FD/split $FD/split/course2-far.dnf $FD/src $FD/vis $d > $d/c2.log & pids+=($!)
+  env $x POSES=$FD/poses/poses-drv-c1.txt FAR_DIRECT_INDEXED=1 FAR_DIRECT_MIN_PX=3 python3 $T/far_direct.py 1 $FD/split \
+    $FD/split/course1-far.dnf $FD/src $FD/vis $d > $d/c1.log & pids+=($!)
+  for c in $pids; do wait $c; done
+  for c in 0 2 1; do grep -E '^  .*\.dfd: ' $d/c$c.log | sed 's|^ *[^ ]*/||' | cut -c1-160; done
+}
+DESC_world_spans="world spans (tools/world_spans.py): world.dws, course1-world.dws, course2-world.dws for assets-ssfar4f"
+# Beginner and Advanced linear, 16 faces a cluster, 10-degree cones; Expert indexed, 24 faces, 20 degrees (its memory).
+world_spans() {
+  local d=$FD/spans c pids=()
+  fresh $d; mkdir -p $d
+  python3 $T/world_spans.py 0 $FD/src $d > $d/c0.log & pids+=($!)
+  python3 $T/world_spans.py 2 $FD/src $d > $d/c2.log & pids+=($!)
+  WORLD_SPANS_INDEXED=1 WORLD_SPANS_CONE=20 WORLD_SPANS_FACES=24 python3 $T/world_spans.py 1 $FD/src $d > $d/c1.log & pids+=($!)
+  for c in $pids; do wait $c; done
+  ls -l $d/*.dws
+}
+step far_inputs far_inputs
+step far_lists far_lists
+step far_direct far_direct
+step world_spans world_spans
+
 # ---------------------------------------------------------------------------------------------------- name, result, finish, sky, title
 DESC_ui_packs="name, result and finish packs and labels, sky, title scene"
 ui_packs() {
@@ -902,7 +1025,13 @@ if (( ! KEEP )); then rm -rf $X/attract-2d; fi
 if (( ! KEEP )); then rm -rf $X/hud-trace $X/hud-trace2 $X/hud-trace1 $X/hud-trace-lead $X/race.trace $X/race.sound $X/reference-manual.trace $X/reference-manual.sound $X/race-advanced.trace $X/race-expert.trace $X/race-advanced-finish.trace $X/race-expert-finish.trace $X/clock-advanced.txt $X/clock-advanced-finish.txt $X/clock-expert.txt $X/clock-expert-finish.txt $X/attract.trace $X/clock-attract.txt; fi
 
 # ---------------------------------------------------------------------------------------------------- asset sets
-DESC_assets="asset sets assets-ssfar4f, assets-ssfar4eu, assets-ssfar4e, assets-ssfar4cf3r, assets-ssfar4cf3, assets-ssfar4c, assets-ssfar4b and the variants asked for"
+# The make variables of the game build (the play ELFs; make-vars.txt lists them): the window's cells as world spans and
+# the far direct path, a world stream record cache of 128 KiB (Expert), TA buffers of 768 KiB, a far direct budget of
+# 16,384 TA vertices a frame and, on Expert only, the whole-frame rule (the far blocks fill a frame up to 12,000 TA
+# blocks, by the frame before; none on Beginner and Advanced).
+GAME_VARS=(NATIVE_WORLD_SPANS=1 NATIVE_FAR_DIRECT=1 NATIVE_WORLD_STREAM_POOL=131072 NATIVE_TA_KIB=768 NATIVE_FAR_DIRECT_TA=16384
+    NATIVE_FAR_DIRECT_FRAME=0u,12000u,0u)
+DESC_assets="asset sets assets-ssfar4f (with the world spans and far direct files), assets-ssfar4eu, assets-ssfar4e, assets-ssfar4cf3r, assets-ssfar4cf3, assets-ssfar4c, assets-ssfar4b and the variants asked for"
 assets() {
   local set
   for set in ssfar4b ssfar4c ssfar4cf3 ssfar4cf3r ssfar4e ssfar4eu ssfar4f ${${${VARIANTS:#ssfar4cf3r}:#ssfar4eu}:#ssfar4f}; do
@@ -932,6 +1061,9 @@ assets() {
     mkdir -p $d/attract-2d; cp $W/attract-2d/attract-2d.dt $d/attract-2d/
     cp $G/packs/world-$set-strips.dnm $d/world.dnm
     cp $G/packs/world-$set-mip.dnt $d/world.dnt
+    # the game build's world spans and far direct files: made for this set's world packs
+    [[ $set != ssfar4f ]] || cp $FD/spans/world.dws $FD/spans/course1-world.dws $FD/spans/course2-world.dws $FD/direct/far.dfd \
+        $FD/direct/course1-far.dfd $FD/direct/course2-far.dfd $d/
     if (( ! NOMUSIC )); then mkdir -p $d/music; cp $MU/music/t<01-45>.af[bxm](N) $d/music/; fi
     if (( ! NOMUSIC )) && [[ -f $MA/music/t05.afm ]]; then mkdir -p $d/music/adpcm; cp $MA/music/t0[45].af[bm] $d/music/adpcm/; fi
     if (( SFX )); then mkdir -p $d/sfx; cp $SX/sfx/race.afb $SX/sfx/race.dsx $SX/sfx/t<01-45>.(afb|dsx)(N) $d/sfx/; fi
@@ -953,6 +1085,8 @@ assets() {
     print -r -- "NATIVE_PODIUM_SCREEN_DIR=$HD/podium-screen"
     print -r -- "NATIVE_ATTRACT_2D_DIR=$HD/attract-2d"
     print -r -- "ENJ_ROMDIR=$OUT/assets-ssfar4f"
+    print -r -- "# the game as tested on the console (elf/play; with NATIVE_RESIDENT_CAR=1 NATIVE_FRAME_PROFILE=1 NATIVE_HANDOPT=1 RACE_TICK_LIMIT=0 AUTO_START=attract):"
+    print -r -- "# $GAME_VARS"
     print -r -- "# scripted fast race (NATIVE_RACE_SCRIPT=1): NATIVE_RACE_SCRIPT_DIR=$HD/script-fast"
     print -r -- "# scripted manual race (NATIVE_RACE_SCRIPT=1): NATIVE_RACE_SCRIPT_DIR=$HD/script-manual"
     print -r -- "# scripted Advanced time-out run (NATIVE_COURSE=2 NATIVE_RACE_SCRIPT=1): NATIVE_RACE_SCRIPT_DIR=$HD/script-advanced"
@@ -993,8 +1127,8 @@ elfs() {
   # The game from the attract: credit (START), the course and transmission select (every course raced), the race,
   # back to the attract. play-heap-trace: the same with NATIVE_HEAP_TRACE=1 (every named allocation and the heap
   # after each scene load, to compare with tools/heap_budget.py --session).
-  elf_one play AUTO_START=attract
-  elf_one play-heap-trace AUTO_START=attract NATIVE_HEAP_TRACE=1
+  elf_one play AUTO_START=attract $GAME_VARS
+  elf_one play-heap-trace AUTO_START=attract NATIVE_HEAP_TRACE=1 $GAME_VARS
   # The attract loop with render statistics and the drop log: the cinematics of courses 0, 2 and 1 with their titles
   # (the next course loads in each title's frames: the scene loader's and the title's lines), then the run ends.
   elf_one stats-attract AUTO_START=attract NATIVE_ATTRACT_LOOPS=3 NATIVE_DIAG_RENDER_STATS=1 NATIVE_DIAG_DROP_LOG=1
@@ -1032,16 +1166,18 @@ if (( ELF )); then rm -f $OUT/stamps/elfs; step elfs elfs; cat $OUT/logs/elfs.lo
   for e in elf/*/loaded.sha256(N); do print -r -- "$(cat $e)  $e"; done
 ) > $OUT/outputs.sha256
 if [[ -f $RC/expected.sha256 ]]; then
-  ok=0; bad=0; missing=0; silent=0
+  ok=0; bad=0; missing=0; silent=0; rommusic=0
   while read -r sum name; do
     [[ $sum == \#* || -z $sum ]] && continue
     got=$(grep -F "  $name" $OUT/outputs.sha256 | head -1 | cut -c1-64 || true)
     if [[ -z $got ]] && (( NOMUSIC )) && [[ $name == assets-*/music/* ]]; then (( silent += 1 ))
+    elif (( FROMROM )) && [[ $name == assets-*/music/* ]]; then (( rommusic += 1 ))
     elif [[ -z $got ]]; then (( missing += 1 )); [[ $name == assets-ssfar4d/* || $name == assets-ssfar4bf3/* ]] || print -r -- "   not built: $name"
     elif [[ $got == $sum ]]; then (( ok += 1 ))
     else (( bad += 1 )); print -r -- "   DIFFERS: $name"; fi
   done < $RC/expected.sha256
   print -r -- "-- byte identity against recipes/expected.sha256: $ok identical, $bad different, $missing not built"
   (( ! silent )) || print -r -- "   --no-music: the $silent music rows not built (asset sets without music/: the game runs silent)"
+  (( ! rommusic )) || print -r -- "   --music-from-rom: the $rommusic music rows not compared (the pack's; build_music.sh checked music-rom-expected.sha256)"
 fi
 printf -- '-- done in %.0f s: %s\n' $(( EPOCHREALTIME - START )) $OUT

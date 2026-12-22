@@ -12,6 +12,7 @@
 #define SFX_LAYERS 10u
 #define SFX_RING 32u /* effect instances remembered for a stop */
 #define SFX_PACK_RING 8u /* a pack's phrases remembered for its release */
+#define SFX_PACK_GRACE 300u /* updates a retired pack's phrases may play on (5 s; the longest phrase is 3.8 s) */
 #define SFX_HELD 4u      /* phrase requests held while a track's pack loads */
 enum { SFX_SEQUENCE, SFX_NOTE, SFX_LAYER };
 enum { WORD_PITCH, WORD_DIRECT, WORD_MIX, WORDS };
@@ -46,6 +47,8 @@ static struct {
     unsigned pack_count, pack_ring_next;
     afx_instance_t pack_ring[SFX_PACK_RING];
     afx_asset_t pack_released;             /* a released pack's bank, until AICAflow has freed it */
+    unsigned pack_held, pack_cut_at;       /* updates since it was released; the update its phrases were cut at */
+    uint8_t pack_cut;
     int pack_loading;                      /* nm_sfx_pack_loading: requests without a flow wait for the pack */
     uint32_t held[SFX_HELD];
     unsigned held_count;
@@ -234,23 +237,50 @@ int nm_sfx_init(const char *root) {
     return 1;
 }
 
-/* The pack's phrases that may still sound stop, its flows and bank are released: AICAflow frees each flow once its
- * last instance has ended, and the bank after its flows. */
-void nm_sfx_pack_release(void) {
+/* The phrases of the pack (resident or retired) that may still sound stop. */
+void nm_sfx_pack_cut(void) {
+    unsigned stopped = 0;
     for (unsigned i = 0; i < SFX_PACK_RING; ++i)
-        if (sfx.pack_ring[i]) { (void)NM_AFX_RETRY(afx_instance_stop(sfx.pack_ring[i])); sfx.pack_ring[i] = 0; }
+        if (sfx.pack_ring[i]) { (void)NM_AFX_RETRY(afx_instance_stop(sfx.pack_ring[i])); sfx.pack_ring[i] = 0; ++stopped; }
+    if (stopped) ++sfx.stats.pack_cuts;
+    if (sfx.pack_released && !sfx.pack_cut) { sfx.pack_cut = 1; sfx.pack_cut_at = sfx.pack_held; }
+}
+
+/* The pack's flows and bank are released: AICAflow frees each flow once its last instance has ended, and the bank
+ * after its flows. A phrase still sounding plays to its end (the winner's ae2124 is sent with the finish music,
+ * include/race.h); nm_sfx_pack_settling() says when the room is back, nm_sfx_pack_cut() takes it at once. */
+void nm_sfx_pack_retire(void) {
     for (unsigned i = 0; i < sfx.pack_count; ++i)
         if (sfx.pack[i].flow) (void)NM_AFX_RETRY(afx_asset_release(sfx.pack[i].flow));
     free(sfx.pack); sfx.pack = NULL; sfx.pack_count = 0;
     if (sfx.pack_bank.asset) {
-        if (!NM_AFX_RETRY(afx_asset_release(sfx.pack_bank.asset))) sfx.pack_released = sfx.pack_bank.asset;
+        if (!NM_AFX_RETRY(afx_asset_release(sfx.pack_bank.asset))) {
+            sfx.pack_released = sfx.pack_bank.asset;
+            sfx.pack_held = sfx.pack_cut_at = 0; sfx.pack_cut = 0;
+        }
         sfx.pack_bank = (afx_bank_t){0};
     }
 }
 
+/* The pack goes at once: its phrases still sounding stop. */
+void nm_sfx_pack_release(void) {
+    nm_sfx_pack_cut();
+    nm_sfx_pack_retire();
+}
+
 int nm_sfx_pack_settling(void) {
-    if (sfx.pack_released && !afx_asset_size(sfx.pack_released)) sfx.pack_released = AFX_ASSET_INVALID;
+    if (sfx.pack_released && !afx_asset_size(sfx.pack_released)) {
+        sfx.pack_released = AFX_ASSET_INVALID;
+        if (sfx.pack_held > sfx.stats.pack_hold) sfx.stats.pack_hold = sfx.pack_held;
+        if (sfx.pack_held - sfx.pack_cut_at > sfx.stats.pack_free) sfx.stats.pack_free = sfx.pack_held - sfx.pack_cut_at;
+    }
     return sfx.pack_released != AFX_ASSET_INVALID;
+}
+
+/* Each update: a retired pack's phrases have their grace, then the room is taken back. */
+static void pack_hold_update(void) {
+    if (!nm_sfx_pack_settling()) return;
+    if (++sfx.pack_held >= SFX_PACK_GRACE && !sfx.pack_cut) nm_sfx_pack_cut();
 }
 
 static void start(const sfx_entry_t *entry, uint8_t gain);
@@ -413,6 +443,7 @@ static void engine_watch(unsigned l) {
 
 void nm_sfx_update(void) {
     if (!sfx.up || !sfx.words) return;
+    pack_hold_update();
     static const uint32_t field[WORDS] = {AFX_FIELD_PITCH, AFX_FIELD_DIRECT, AFX_FIELD_MIX}; /* ascending */
     unsigned wanted = 0;
     for (unsigned l = 0; l < SFX_LAYERS; ++l) wanted += sfx.layer[l].want;
@@ -491,8 +522,9 @@ void nm_sfx_shutdown(void (*wait_ms)(unsigned)) {
     free_flows();
     printf("Sound effects: shut down (started %u, without a flow %u, refused %u, engine layer starts %u, engine patches %u, put off %u)\n",
            sfx.stats.started, sfx.stats.missing, sfx.stats.dropped, sfx.stats.layer_starts, sfx.stats.patches, sfx.stats.retries);
-    printf("Sound effects: phrase packs %u, phrases started from them %u (%u held for their pack)\n", sfx.stats.packs,
-           sfx.stats.pack_starts, sfx.stats.held_starts);
+    printf("Sound effects: phrase packs %u, phrases started from them %u (%u held for their pack); phrases cut %u times, "
+           "a retired pack held its RAM %u updates at most, %u after its phrases had ended or were cut\n", sfx.stats.packs,
+           sfx.stats.pack_starts, sfx.stats.held_starts, sfx.stats.pack_cuts, sfx.stats.pack_hold, sfx.stats.pack_free);
     sfx.up = 0;
 }
 

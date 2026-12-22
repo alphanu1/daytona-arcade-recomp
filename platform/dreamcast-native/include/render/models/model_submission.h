@@ -8106,6 +8106,7 @@ static const unsigned sq_fd_lists[2]={0,1};
 static struct { uint32_t frames, drawn_frames, max_vertices, max_headers, cut_frames, clipped_frames, failed;
     uint64_t vertices, headers, spans, blocks, clipped, cut, listed; } sq_fd_stats;
 static unsigned sq_fd_now_vertices,sq_fd_now_headers;
+static uint32_t sq_fd_off_frames; /* frames of a scene with the pack and no far frame set: the draw distance Arcade */
 /* NM_FAR_DIRECT_FRAME (per course slot: TA blocks of a whole frame, 0 none): the far blocks take what the frame
  * before left of it (its TA blocks without its far blocks), never less than NM_FAR_DIRECT_FLOOR. A frame heavy with
  * cars and near scenery then draws its section's best blocks only, instead of coming late. */
@@ -8142,6 +8143,9 @@ static void sq_fd_stop_close(void) {
 static uint16_t *sq_fd_pt_group;
 static uint16_t (*sq_fd_pt_level)[4];
 static void sq_fd_report(void) {
+    if(sq_fd_off_frames) printf("Native far direct: %lu frames without far blocks (draw distance Arcade, render/scene/draw_distance.h)\n",
+        (unsigned long)sq_fd_off_frames);
+    sq_fd_off_frames=0;
     if(!sq_fd_stats.frames) return;
     const unsigned long frames=sq_fd_stats.frames;
     printf("Native far direct: %lu frames (%lu drawing), TA vertices avg %lu max %lu, headers avg %lu max %lu, spans avg %lu, "
@@ -8293,7 +8297,13 @@ static void sq_fd_prepare(void) {
     sq_fd_frame.spans[0]=sq_fd_frame.spans[1]=0; sq_fd_frame.ready=0;
     const int wanted=sq_fd && sq_fd_input.set;
     sq_fd_input.set=0;
-    if(!wanted || !world_draw.pack) return;
+    if(!wanted) {
+        /* No far frame (the draw distance Arcade, render/scene/draw_distance.h): nothing is queued (the spans stay 0), and
+         * the frame budget's next far frame takes the TA blocks of this one, which has no far blocks. */
+        sq_fd_off_frames+=sq_fd!=NULL; sq_fd_last_vertices=0;
+        return;
+    }
+    if(!world_draw.pack) return;
     const nm_fd_pack_t *const pack=sq_fd;
     /* The camera's own instance, not the world's first: with a placed object in the window (its own matrix) the
      * world's instances share no view (sq_scenery_camera.shared is 0), and the far blocks still take the camera's. */

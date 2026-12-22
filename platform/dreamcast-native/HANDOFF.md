@@ -345,8 +345,9 @@ program makes them, and played on a Dreamcast rumble pack. No gameplay state is 
   and registration 53 us higher (their sum 27 us lower), so the stream costs nothing measurable; the non-hot code after
   it, placed by GCC, decides that frame. Not pursued: placing code for one marginal frame.
 - **Not done.** The pack's feel: frequency 26 and the 9-tick jolt are guesses to try. The test mode: the original reboots
-  after it (0xff, ring cleared, last and counter kept); the native settings screen leaves the queue as it is. The B
-  session reset of a race (native only) starts its race like a cold entry (0x64 on its first tick: a jolt). The drive
+  after it (0xff, ring cleared, last and counter kept); the native settings screen leaves the queue as it is. The debug
+  menu's race restart (native only; B's session reset until 22 Dec) starts its race like a cold entry (0x64 on its
+  first tick: a jolt). The drive
   board's own meaning of the types and of the 0x0- and 0x7- bytes stays unknown (only its program, EPR-16488, or a
   cabinet can tell).
 
@@ -1258,11 +1259,16 @@ reference traces), host build `build/dc-native-rules.host/`, ELFs `build/dc-nati
   boot every table, slot and time-attack word equals the native defaults; after the fast race the original's
   tables equal the defaults with its record inserted (slot 0, 9252).
 - Save: `include/save_data.h` (payload "DNRS" v1, 1812 bytes, CRC-32; VMS file DAYTONA93NAT, 5 blocks, our own
-  icon, header CRC as vmu_pkg_build), `save_store.c` (load/write through card operations: no VMU, empty, full,
+  icon: since December a low 90s stock car from the side, a table of palette characters in save_data.c; header CRC as
+  vmu_pkg_build), `save_store.c` (load/write through card operations: no VMU, empty, full,
   damaged, truncated, faults; a card that already holds a save gets the session's new records merged in, so a VMU
   put in after the boot or swapped keeps its own records), `game_save.c` (live state; KOS vmufs; the write runs on
   a KOS thread, requested by name_mode.c before the title and by the settings screen; boot load in nm_practice_run
   before the title). `tests/test_game_save.c` (make check) runs it all against a fake VMU.
+- Payload v2 (December): the debug menu's draw distance, steering curve (tenths, 10..40) and dead zone (0..40) in
+  v1's reserved bytes 13..15, same size; v1 saves load with their records and settings, those three at the factory
+  values (Enhanced, the build's 2.0 and 12). Applied at boot only in builds that register the menu
+  (nm_debug_menu_settings_boot, and only from a loaded save); scripted builds never read the card.
 - Settings screen (proposal until an options menu exists): at the title hold both triggers and press START.
   DIFFICULTY, ADVERTISE SOUND, CLEAR RECORDS (A twice), EXIT, the VMU's state; START/EXIT saves, B cancels.
   `tests/test_settings_mode.py`.
@@ -1397,7 +1403,7 @@ transmission).
   3,145,728; combo as delivered 3,181,184; the hoods cost 92 KB).
 - Pad (proposal): D-pad up/right/down/left = VR1..VR4 held, Y = next view,
   START held keeps the view; A/X shift; START+B toggles the inspector
-  (B alone: session reset).
+  (B alone did a session reset until 22 Dec; the debug menu's Restart race since).
 - Render cost (stream simulator, fill.sim's calibrated model, fast race drawn
   from each view): VR1 8.64 ms mean / 12.49 max, VR2 10.07 / 13.55, VR3
   10.33 / 13.81, VR4 10.31 / 13.67. The close views cost less (no player car,

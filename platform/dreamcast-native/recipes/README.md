@@ -16,12 +16,17 @@ Needs: this repository with `extern/` fetched (`python3 scripts/setup.py` or
 `./setup.sh`; the recipe configures its own host build with
 `-DM2_DREAMCAST_NATIVE=ON`), CMake and a C++20 compiler, `python3` with numpy and Pillow,
 and the KOS/enDjinn Dreamcast toolchain (`pvrtex`; `sh-elf` for the ELFs).
+The sha256 of `expected.sha256` are of numpy 2.4 (2.4.2, Python 3.13.5): numpy 2.5
+(Homebrew's Python 3.15) rounds some world objects' coordinates and normals
+differently in their last bit (`prepare_world_objects.py sources`), so
+`world.dnm`, `course1-world.dnm` and the three `.dws` files differ; the
+script prints a note when `python3`'s numpy is not 2.4.
 `ENDJINN_ROOT` defaults to `extern/endjinn` (`platform/dreamcast-native/scripts/fetch_endjinn.sh`); SH4ZAM
 comes from `platform/dreamcast-native/scripts/fetch_sh4zam.sh` (`extern/sh4zam`).
 The ROM set is MAME's `daytona93` (`.zip` or `.7z`); the sound ROMs are not
-needed. The music comes from vgmrips' pack (see "Music" below: a browser
-download, AICAflow and AICAforge from `platform/dreamcast-native/scripts/fetch_aicaflow.sh`, zlib
-headers, `unzip`). From the repository root:
+needed. The music comes from vgmrips' pack or, with `--music-from-rom`, from
+the ROM set (see "Music" below: a browser download, AICAflow and AICAforge
+from `platform/dreamcast-native/scripts/fetch_aicaflow.sh`, zlib headers, `unzip`). From the repository root:
 
 ```sh
 platform/dreamcast-native/scripts/fetch_endjinn.sh         # once: enDjinn at its pin into extern/endjinn
@@ -31,19 +36,28 @@ zsh platform/dreamcast-native/recipes/build_assets.sh roms/daytona93.zip build/m
     --music ~/Downloads/Daytona_USA_\(Sega_Model_2\).zip --elf
 ```
 
-One of `--music ARCHIVE` and `--no-music` is required (a rerun of an output
-directory whose step `music` is stamped needs neither). `--no-music` builds
-the sets without `music/` (the game runs silent) and reports their music rows
-of `expected.sha256` as one line instead of "not built" each.
+One of `--music ARCHIVE`, `--music-from-rom` and `--no-music` is required (a
+rerun of an output directory whose step `music` is stamped needs none).
+`--music-from-rom` makes the same 45 tracks from the ROM set (a `.zip`)
+instead of the pack (`build_music.sh --from-rom`, see "Music" below; it also
+needs ymfm from `scripts/setup.py`); their rows of `expected.sha256` are
+the pack's, so they are reported as one line, and `build_music.sh` checks
+`music-rom-expected.sha256`. `--no-music` builds the sets without `music/`
+(the game runs silent) and reports their music rows of `expected.sha256` as
+one line instead of "not built" each.
 
 About 10 minutes on an M-series Mac (measured 14 October: 9 1/2 minutes
 with both variants and `--elf`; host tools from scratch about 2 1/2, the two
 scripted-race traces about 2 1/2 in the background, exports 2, packs 4,
-ELFs 20 seconds). The output directory (keep it under the ignored `build/`):
+ELFs 20 seconds). A run of 22 December with `--music --elf` took 92 minutes (the HUD pack 15, the games
+lockstep 25, the twelve ELFs 8); its world spans and far direct steps about 5 minutes beside the background traces:
+`far_inputs` 184 s (poses, 35 visibility runs), `far_lists` 1 s, `far_direct` 95 s, `world_spans` 10 s. The output
+directory (keep it under the ignored `build/`):
 
 | Output | What |
 | --- | --- |
 | `assets-ssfar4f/` | the recommended asset set since 15 October, evening (the chosen default; `ENJ_ROMDIR` at build time, `kos-tool -m` at upload): ssfar4eu with the plain catch fence as the arcade defines it (`specs/ssfar4f.json` = `specs/ssfar4eu.json` without the rule "fence" and, since 16 October, with the rule "verges" holding only 6686): the 277 stipple panels at full checker density at every distance, no three-level fence groups and no quarter-stipple texture; every other file as ssfar4eu's. The ELF default `NATIVE_FENCE_SWEEP=0` goes with it (the sweep acts only on fence groups). Hardware against ssfar4eu, same code, 2 runs each: render 9.61/9.60 vs 9.56/9.56 ms, race registration 7.64/7.64 vs 7.68/7.69, podium 10.15/10.14 vs 10.29/10.29, late frames 3/3 vs 4/4 (those runs are of the set before 16 October). Since 16 October (project decision: the grass is not super-sampled) the infield grass 6924 and the grey concrete aprons 6664 are no longer super-sampled: they stay at their plain level at every distance (bilinear, no mip chain, as every road-surface word under `--mip-skip-surface`); of the rule "verges" only the white track-edge strip 6686 keeps its super-sampled far level; only world.dnm and world.dnt changed. Since 17 October the slot machine's spinning reels (strips 2592, 2720, 2848, 192 faces) are super-sampled beyond 3x their one-texel-per-pixel depth plus their radius (rule "reels", the signs' switch; 52.4 units at focus 280), by instance (`"group": "instance"`: the switch depth in the reels' three materials, the renderer sets the TSP bit on their headers per reel; no face, group or binding added): world.dnt is the one before the rule, world.dnm differs from that one in those three words |
+| `assets-ssfar4f/world.dws`, `course1-world.dws`, `course2-world.dws`, `far.dfd`, `course1-far.dfd`, `course2-far.dfd` | in the recommended set only (they name its world packs' faces and vertices): the render-only files of the game build (`NATIVE_WORLD_SPANS=1 NATIVE_FAR_DIRECT=1`, see "The game build" below; an ELF without those variables opens neither). The DNWS files hold the cell meshes of the arcade's 5x5 window as precomputed spans (the step `world_spans`, `tools/world_spans.py`; include/world_spans.h), the DNFD files what each section of road sees past the window as precomputed strips (the steps `far_inputs`, `far_lists`, `far_direct`: `tools/far_poses.c`, `tools/far_visibility.c`, `tools/far_blocks.py`, `tools/far_direct.py`; include/far_direct.h). Byte for byte the files of the console-tested set of 3 December (spans of 28 November, far direct of 3 December) |
 | `assets-ssfar4eu/` | the set before it (three-level fence): ssfar4e + the rest of the sign sheet super-sampled with the same rule (rule "picks" of `specs/ssfar4eu.json`: the slot machine reel frame 2084 next to the casino board, the marquee 3608 with its coplanar layer 3864, the A&R Magical House 3096, the coin 3224, the leader board's lamp digits 3088/3090/3216/3218/3344/3472) and no mip chain on any super-sampled sign word (rules board, signs, picks; the video screens 2584/2588/2840 keep theirs, as in ssfar4e) |
 | `assets-ssfar4e/` | the set before that: ssfar4cf3r + the rubber streaks kept on or above the road (`prepare_face_order.py --drape-road-decals`, `tools/road_drape.py`: corners of the 68 streak faces that dip under the road's creases raised, streaks 2 layers above the asphalt instead of 240, so the cars' shadows fall on them) + 16 readable signs super-sampled beyond three times their one-texel-per-pixel distance plus their radius (rule "signs" of `specs/ssfar4e.json`; predicted PVR +0.02 ms a frame) |
 | `assets-ssfar4cf3r/` | the set before ssfar4e: ssfar4cf3 + opaque cores over Sonic (2056) and the rock ivy (6424) and their punch-through faces trimmed to the fringe around them (no texel or palette changed; chosen 15 October) |
@@ -64,7 +78,7 @@ ELFs 20 seconds). The output directory (keep it under the ignored `build/`):
 | `assets-*/music/adpcm/` | in every set since 18 October (not with `--no-music`): `t04` and `t05`, the race pieces of Advanced and Expert, in ADPCM (the step `music_adpcm`, `afx_vgm --adpcm`): their PCM8 bank and flow do not fit the AICA RAM beside the effects' race bank, and `code/audio/sound.c` loads this copy when the PCM8 one does not |
 | `elf/stats-expert`, `elf/controller-expert` | with `--elf`, since 18 October: `NATIVE_COURSE=1`, the Expert time-out run of `headers/script-expert` with checkpoints (expected rows: `work/script-expert/expected-checkpoints-expert.txt`), and the controller ELF whose first race is on Expert |
 | `elf/stats-advanced-finish`, `elf/stats-expert-finish` | with `--elf`, since 18 October: `NATIVE_COURSE=2` / `1`, the 3rd-place races of `headers/script-advanced-finish` / `script-expert-finish` with checkpoints through the podium and the results (expected rows: `work/script-advanced-finish/expected-checkpoints-advanced-finish.txt`, `work/script-expert-finish/expected-checkpoints-expert-finish.txt`) |
-| `elf/play`, `elf/play-heap-trace` | with `--elf`: the game from the attract (every course raced from the select; the unattended attract cycles the courses 0, 2, 1, each next one loaded in the title's frames); the same with `NATIVE_HEAP_TRACE=1` (each named allocation and the heap after each scene load, to compare with `tools/heap_budget.py --session`) |
+| `elf/play`, `elf/play-heap-trace` | with `--elf`: the game build (the variables of "The game build" below, `GAME_VARS` in build_assets.sh): the game from the attract (every course raced from the select; the unattended attract cycles the courses 0, 2, 1, each next one loaded in the title's frames); the same with `NATIVE_HEAP_TRACE=1` (each named allocation and the heap after each scene load, to compare with `tools/heap_budget.py --session`) |
 | `elf/stats-attract` | with `--elf`, since 18 October: the attract from power-on with render statistics and the drop log (`NATIVE_ATTRACT_LOOPS=3`): the cinematics of courses 0, 2 and 1 with their titles, then the run ends; the console's `Native scene load attract`, `Native title` and `DIAG` lines |
 | `outputs.sha256` | every output's sha256; the script compares them with `expected.sha256` and prints the differences |
 
@@ -83,6 +97,31 @@ target with the ELFs, `--keep` keeps the two large traces.
 To build other ELF variants against the outputs, pass the variables of
 `make-vars.txt` to `make -C platform/dreamcast-native` (see
 `platform/dreamcast-native/HANDOFF.md`, "Build and hardware").
+
+### The game build
+
+The game as tested on the console (3 December onwards: world spans and far direct) is `elf/play` with these
+variables on top of `make-vars.txt`'s and the recipe's defaults (`NATIVE_RESIDENT_CAR=1 NATIVE_FRAME_PROFILE=1
+NATIVE_HANDOPT=1 RACE_TICK_LIMIT=0`); `make-vars.txt` lists them in a comment line, `build_assets.sh` as `GAME_VARS`:
+
+| Variable | Value | What |
+| --- | --- | --- |
+| `AUTO_START` | `attract` | power-on into the attract, credit, select, every course |
+| `NATIVE_WORLD_SPANS` | `1` | the window's cell meshes from `courseN-world.dws` |
+| `NATIVE_FAR_DIRECT` | `1` | what lies past the window from `courseN-far.dfd` |
+| `NATIVE_WORLD_STREAM_POOL` | `131072` | Expert's world stream record cache (bytes; the meshes the spans do not draw) |
+| `NATIVE_TA_KIB` | `768` | the TA vertex buffer of a frame (KiB): no far blocks stopped by the later lists' reserve |
+| `NATIVE_FAR_DIRECT_TA` | `16384` | the far blocks' TA vertices a frame |
+| `NATIVE_FAR_DIRECT_FRAME` | `0u,12000u,0u` | Beginner, Expert, Advanced: Expert's far blocks fill a frame up to 12,000 TA blocks, by the frame before |
+
+```sh
+make -C platform/dreamcast-native $(grep -v '^#' build/my-assets/make-vars.txt) \
+  NATIVE_RESIDENT_CAR=1 NATIVE_FRAME_PROFILE=1 NATIVE_HANDOPT=1 RACE_TICK_LIMIT=0 AUTO_START=attract \
+  NATIVE_WORLD_SPANS=1 NATIVE_FAR_DIRECT=1 NATIVE_WORLD_STREAM_POOL=131072 NATIVE_TA_KIB=768 \
+  NATIVE_FAR_DIRECT_TA=16384 NATIVE_FAR_DIRECT_FRAME=0u,12000u,0u ENJ_BUILDDIR=$PWD/build/play/obj ENJ_BINDIR=$PWD/build/play/bin -j8
+```
+
+The disc image below takes the same variables (with `NATIVE_DISC=1` and the goal `cdi`).
 
 ## Disc image
 
@@ -121,7 +160,7 @@ afterwards.
 
 ## Music (AICAflow)
 
-The soundtrack is not in the ROM set: it comes from vgmrips'
+The soundtrack comes from vgmrips'
 [Daytona USA (Sega Model 2)](https://vgmrips.net/packs/pack/daytona-usa-sega-model-2)
 pack, 45 VGZ logs of the sound board's two MultiPCMs (no YM3438 writes in any of
 them). vgmrips puts a proof-of-work bot check in front of its files, so download
@@ -174,6 +213,49 @@ start). Which
 command starts which recording is `include/audio/music_map.h`;
 `platform/dreamcast-native/tools/check_music_map.py ROMS.zip ARCHIVE.zip WORK_DIR`
 proves every entry from the ROM set's sound program and the pack (4 seconds).
+
+### From the ROM set (`--from-rom`)
+
+The same 45 logs can be made from the ROM set instead of the pack, so a
+builder needs nothing but `daytona93.zip`:
+
+```sh
+platform/dreamcast-native/scripts/fetch_aicaflow.sh  # once: AICAflow + AICAforge into extern/aicaflow
+python3 scripts/setup.py         # once: ymfm into extern/ymfm (the sound board's YM3438)
+zsh platform/dreamcast-native/recipes/build_music.sh --from-rom roms/daytona93.zip build/dc-native-music
+```
+
+About a minute. `tools/extract_sound_roms.py` takes the sound program and
+MultiPCM ROMs from the set, `tools/m2sndrecomp --cycles` recompiles the
+program with 68000 cycle counts, and `tools/render_music.cpp` runs it on the
+native sound board (`src/runtime/sound_board.*`, the YM3438's timer B paces
+the music), sends each track's command (`include/audio/music_map.h`) and logs
+the music MultiPCM's writes as a VGM in vgmrips' layout (8 MHz clock, the
+sample ROM as data blocks). From there the conversion is the pack's. What
+the ROM cannot say is how vgmrips made each recording: the phase of the
+music timer and of the 36-tick percussion pulse when the command came, the
+voice the round-robin allocation had reached, where the command falls in
+the log, its length and loop. `music-capture.tsv` holds those per track
+(timings only), measured against the pack by
+`tools/calibrate_music.py RENDER_MUSIC SOUND_DIR ARCHIVE.zip WORK_DIR`
+(a few minutes on 8 cores); `music-rom.afbm` moves the song cuts of `music.afbm` onto
+the renders (`calibrate_music.py --sections`), so each section keeps the
+same notes. `--keep-vgm DIR` keeps the rendered logs.
+
+The outputs are not the pack's bytes (`music-rom-expected.sha256`; 9 of
+175 files equal) but sound the same. Measured 22 December 2026 against the
+pack, all 45 tracks:
+
+| | |
+| --- | --- |
+| writes | the same register writes with the same values in the same order, except about 440 key-offs swapped with a neighbour within 3 ms and about 110 percussion key-offs one pulse (41 ms) early or late, out of about 470,000 |
+| timing | matched writes within about 2 ms of the log in the short tracks; in the 4-minute race pieces a slow wander of up to 5 ms (the program loses a timer tick where MAME's 68000 does not, or the other way); within a note the writes keep MAME's spacing |
+| sound | `afx_render` of both conversions, 1/3-octave band energies per 46 ms frame: mean difference 0.1 to 1.2 dB per track; 41 tracks at or below the difference between the pack and the pack moved by 0.5 ms (the conversion's own 1 ms rounding), the other four (05, 08, 10, 41) within 0.3 dB of it; the worst frames are onsets a few ms off and drum tails cut one pulse early |
+| size | AFB 17,400,555 bytes (pack 17,399,515), AFX/AFM 952,190 (951,960) |
+
+The sequencer the ELF does not use (`src/runtime/native_sound_sequencer.*`)
+would not do: it puts a chord's notes at one instant (the program writes
+them about 1 ms apart), approximates percussion lengths and has no LFO.
 
 ## Sound effects (AICAflow)
 
@@ -244,7 +326,8 @@ fast race in order.
 | File | Used for |
 | --- | --- |
 | `build_assets.sh` | the driver |
-| `build_music.sh` | the soundtrack: vgmrips pack to AICAflow AFB/AFX (see Music above); `build_assets.sh --music` runs it |
+| `build_music.sh` | the soundtrack: vgmrips pack (or, with `--from-rom`, the ROM set) to AICAflow AFB/AFX (see Music above); `build_assets.sh --music` runs it |
+| `music-capture.tsv`, `music-rom.afbm` | `build_music.sh --from-rom`: how vgmrips recorded each track (timer phase, voice rotation, origin, length, loop) and the song cuts on the renders (see Music above, "From the ROM set") |
 | `build_sfx.sh`, `sfx-banks.txt`, `sfx-expected.sha256` | the sound effects and announcer phrases: ROM set to AICAflow banks, the race bank and one phrase pack per music track (see Sound effects above); `build_assets.sh` runs it |
 | `key_pack.py` | binding-key DNT4 packs (world, cars): the bindings `prepare_palette_materials.py` and `prepare_face_order.py --materials` read, without texture data |
 | `world-dnt4-resources.txt` | per world material header the texture resource number of the historical world DNT4 (face order ranks) |
@@ -265,6 +348,7 @@ fast race in order.
 | `inputs/games-{A..J}.txt` | a game started in the title or the V.R. demo, and two games on the same or another course, with the credit in the cinematic, the ranking overlay, the demo or the title, one after a podium and a name entry: the original's runs of `tests/test_games_lockstep.py` (`m2segment ROM N --inputs ... --trace-frontend frontend-X.trace --trace-race race-X.trace --trace-attract`) |
 | `expected.sha256` | sha256 of the asset sets and headers as delivered on 14 October 2026 (assets-ssfar4cf3 added that night, assets-ssfar4cf3r, assets-ssfar4e, assets-ssfar4eu and assets-ssfar4f on 15 October; car-damage.dnb and the music/ rows of every set that night) |
 | `music-expected.sha256` | sha256 of the default outputs of `build_music.sh` (AICAflow c6b116dd, f448121, 9666693, 029b521 and c8fea2a; AICAforge e77de852, 1b4cf8b, c7976f3, its merge e311479, d45f9cd and its merge b644895; t03-t05 are songs and every bank is trimmed since 029b521) |
+| `music-rom-expected.sha256` | sha256 of the default outputs of `build_music.sh --from-rom` (AICAflow 0366de7, AICAforge b644895, ymfm 81aec25; 22 December 2026) |
 
 ## Dependency graph
 
@@ -437,6 +521,21 @@ The drive board's command stream (3 November; the step drive_lockstep, no output
                                                        inputs-expert-finish
   tests/test_drive_lockstep.py: the chain of test_games_lockstep.py with --drive (tests/drive_trace.h), every byte the
   original sent at its iteration 5010b0, power-on's 0xff to the last iteration run (fails on any difference)
+
+World spans and far direct (22 December; render only, the recommended set's packs: drive.dnd, world.dnm/.dnt of
+ssfar4f, courseN-world.dnm/.dnt, the DNV and route files; work/far):
+  T/far_poses.c drive.dnd DNV C 4 routes 0..7                         -> poses-drv-cC.txt (4 views x 3 yaws a 4th record)
+  T/far_visibility.c FAR_SIDES=0 drive.dnd WORLD DNV C 8 2 4 FIRST END, routes 0..7 (sections in 2/6/3 parts)
+                                                                       -> vis-lists/cC-partK.fvs
+  T/far_blocks.py WORLD DNV route0 8 (FAR_GAP=4 FAR_OBJECT_FACES=96 FAR_BLOCK_FACES=64; Beginner and Advanced:
+      FAR_VISIBLE_FACES=1 FAR_THRESHOLD=4 FAR_WASTE=0.5 FAR_GROUP_FACES=8, FAR_BUDGET=900 and 0; Expert:
+      FAR_THRESHOLD=12 FAR_WASTE=1.0 FAR_GROUP_FACES=64 FAR_BUDGET=600)  -> split/ (split world packs, DNV, far lists)
+  T/far_visibility.c drive.dnd WORLD DNV C 8 2 4 0 SECTIONS, one route a run, FAR_ROUTE0=route0, FAR_OBJECTS_OUT
+                                                                       -> vis/cC-rR.fvs, cC-rR.fvo
+  T/far_direct.py C split DNF src vis (FAR_DIRECT_THRESHOLD=1 FAR_DIRECT_DROP=1 FAR_DIRECT_SEEN=1, POSES; Expert:
+      FAR_DIRECT_INDEXED=1 FAR_DIRECT_MIN_PX=3)                       -> far.dfd, course1-far.dfd, course2-far.dfd
+  T/world_spans.py C src (Expert: WORLD_SPANS_INDEXED=1 WORLD_SPANS_CONE=20 WORLD_SPANS_FACES=24)
+                                                                       -> world.dws, course1-world.dws, course2-world.dws
 ```
 
 ## Where the historical intermediates differ
@@ -461,3 +560,13 @@ reproduced as such:
 - The cell exports of the current `m2segment` differ from the historical ones
   in comment lines and one manifest key only; the packs made from them are
   identical.
+- World spans and far direct (22 December): every intermediate of the
+  console-tested files is made again byte for byte: the driving poses (study of
+  23 November, `gen_poses.c` there, `tools/far_poses.c` here), the far-list
+  visibility (`far_visibility.c` of 24 November; `FAR_SIDES=0` gives its
+  analysis), the split packs and far lists (`far_blocks.py` with the settings of
+  24 November; Advanced's lists without a budget, those of the evening), the
+  per-route visibility of 3 December, the DNFD and DNWS files. The one
+  difference is in far_direct.py's printed comparison with today's far lists
+  (numbers only): on Advanced it compares with the lists without a budget,
+  the 3 December run with the earlier lists of a 1,200-face budget.
