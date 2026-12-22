@@ -101,7 +101,7 @@ Known limits:
   archive with the sha256 recorded in `recipes/build_music.sh` is accepted.
 - `python3` with numpy and Pillow; zlib headers; `unzip`; `zsh`. The recorded
   hashes are of Python 3.13.5 with numpy 2.4.2 and Pillow 12.2.0 (see "Known
-  issues of the build" below for numpy 2.5).
+  issues of the build" below for other numpy and BLAS builds).
 
 Versions, licences and pins: [THIRD_PARTY.md](THIRD_PARTY.md).
 
@@ -155,12 +155,12 @@ opens in the race, the attract and the V.R. demo with L+R+Down+X+Y.
 
 ### Known issues of the build
 
-- numpy: `recipes/expected.sha256` holds numpy 2.4's bytes. With numpy 2.5
-  (for example Homebrew's Python 3.15), `prepare_world_objects.py` rounds the
-  last bit of some world objects differently, so `world.dnm`,
-  `course1-world.dnm` and the three `.dws` files differ. The recipe prints a
-  note when `python3`'s numpy is not 2.4; put a Python 3.13 with numpy 2.4.2
-  first on `PATH`.
+- numpy and BLAS: with a numpy that does not use Apple's Accelerate (for
+  example Homebrew's, or OpenBLAS on Linux), the three `.dws` files can differ
+  from `expected.sha256` (eigenvector signs in `np.linalg.eigh`); every other
+  output is identical. The result is still valid render data (verified on the
+  console for Beginner). The reference setup is Python 3.13 with numpy 2.4.x
+  on macOS.
 - After a soft reset, KOS stops on a maple assert at enDjinn's
   `code/enj_state.c:341` at shutdown. Not fixed yet.
 - `make check` has known failures that are not new: the hot layout check

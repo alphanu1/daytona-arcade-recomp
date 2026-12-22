@@ -122,10 +122,10 @@ def mesh_units(pack, mats, m, flags=0):
             out = []
             for t in range(1, n_c - 1):
                 gt = np.cross(q[t] - q[0], q[t + 1] - q[0])
-                longest = max(float(np.linalg.norm(q[t] - q[0])), float(np.linalg.norm(q[t + 1] - q[0])),
-                              float(np.linalg.norm(q[t + 1] - q[t])))
-                if float(np.linalg.norm(gt)) / 2 >= SLIVER * longest * longest:
-                    out.append((t, KAPPA * float(gt @ n) > 0))
+                longest = max(norm3(q[t] - q[0]), norm3(q[t + 1] - q[0]),
+                              norm3(q[t + 1] - q[t]))
+                if norm3(gt) / 2 >= SLIVER * longest * longest:
+                    out.append((t, KAPPA * dot3(gt, n) > 0))
             return out
         fan = fan_of(p)
         if n_c == 4 and len(fan) < 2:
@@ -176,13 +176,13 @@ def mesh_units(pack, mats, m, flags=0):
                 units.append(dict(base, back=True, binding=back, cull=1, corners=[corners[0]] + corners[1:][::-1],
                                   index=[index[0]] + index[1:][::-1]))
         # how far the triangles' planes are from the supplied normal (the CPU test's plane): the picture's caveat
-        ln = np.linalg.norm(n)
+        ln = norm3(n)
         worst = 0.0
         for t, _ in fan:
             gt = np.cross(p[t] - p[0], p[t + 1] - p[0])
-            lg = np.linalg.norm(gt)
+            lg = norm3(gt)
             if lg > 0 and ln > 0:
-                worst = max(worst, math.degrees(math.acos(min(1.0, abs(float(gt @ n)) / (lg * ln)))))
+                worst = max(worst, math.degrees(math.acos(min(1.0, abs(dot3(gt, n)) / (lg * ln)))))
         if not two or back != front:
             skew['<1' if worst < 1 else '<5' if worst < 5 else '>=5'] += 1
     for u in units:
@@ -190,13 +190,29 @@ def mesh_units(pack, mats, m, flags=0):
     return units, skew, drawn
 
 
+
+def dot3(a, b):
+    """(a0 b0 + a1 b1) + a2 b2 in float64, each step rounded: not numpy's dot, whose rounding follows its BLAS
+    (Accelerate in the numpy 2.4 wheels, OpenBLAS's fused sums elsewhere); expected.sha256 is of this order."""
+    return (float(a[0])*float(b[0])+float(a[1])*float(b[1]))+float(a[2])*float(b[2])
+
+
+def norm3(a):
+    return math.sqrt(dot3(a, a))
+
+
+def rows_dot(m, b):
+    """dot3 of every row of an N x 3 array with b."""
+    m = np.asarray(m, np.float64)
+    return (m[:, 0]*float(b[0])+m[:, 1]*float(b[1]))+m[:, 2]*float(b[2])
+
 def unit_normals(u):
     """Unit front normals of a culled unit's triangles (towards the side the camera sees them from)."""
     c = np.array([x[0] for x in u['corners']], dtype=np.float64)
     out = []
     for t in range(1, len(c) - 1):
         g = np.cross(c[t] - c[0], c[t + 1] - c[0])
-        lg = np.linalg.norm(g)
+        lg = norm3(g)
         if lg > 0:
             out.append((-KAPPA * g / lg, c[0]))
     return out
@@ -210,24 +226,24 @@ def cone_of(units):
     normals = np.array([t[0] for t in tris])
     axis = normals.sum(0)
     for _ in range(16):  # towards the smallest cone: step to the worst normal
-        la = np.linalg.norm(axis)
+        la = norm3(axis)
         if la <= 1e-9:
             return None
         axis = axis / la
-        dp = normals @ axis
+        dp = rows_dot(normals, axis)
         worst = int(np.argmin(dp))
         axis = axis + 0.25 * (normals[worst] - axis * dp[worst])
-    la = np.linalg.norm(axis)
+    la = norm3(axis)
     if la <= 1e-9:
         return None
     axis = axis / la
-    mindp = float((normals @ axis).min())
+    mindp = float(rows_dot(normals, axis).min())
     if mindp < 0.05:
         return None
     pts = np.array([x[0] for u in units for x in u['corners']], dtype=np.float64)
     centre = (pts.min(0) + pts.max(0)) / 2
     extent = float(np.abs(pts).max()) + 1.0
-    s = max(float(n @ (centre - p)) / float(n @ axis) for n, p in tris)
+    s = max(dot3(n, centre - p) / dot3(n, axis) for n, p in tris)
     s += 1e-4 * extent / mindp  # float32 in the file and in the frame's arithmetic
     apex = centre - axis * s
     cutoff = math.sqrt(max(0.0, 1.0 - mindp * mindp)) + 2e-3
@@ -242,10 +258,10 @@ def spread(units):
     if not len(normals):
         return 0.0, None
     mean = normals.sum(0)
-    lm = np.linalg.norm(mean)
+    lm = norm3(mean)
     if lm <= 1e-9:
         return 180.0, normals
-    return math.degrees(math.acos(max(-1.0, min(1.0, float((normals @ (mean / lm)).min()))))), normals
+    return math.degrees(math.acos(max(-1.0, min(1.0, float(rows_dot(normals, mean / lm).min()))))), normals
 
 
 def by_normal(units):
@@ -262,7 +278,7 @@ def by_normal(units):
     means = np.array(means)
     centred = means - means.mean(0)
     w, v = np.linalg.eigh(centred.T @ centred)
-    key = centred @ v[:, -1]
+    key = rows_dot(centred, v[:, -1])
     order = np.argsort(key, kind='stable')
     sk = key[order]
     if not float(sk[-1] - sk[0]) > 1e-6:
@@ -468,12 +484,12 @@ def serialise(course, pack, mats, cells, want_faces):
         q = np.round(np.array(axis) * 32767.0)
         qa = q / 32767.0
         tris = [x for u in s['units'] for x in unit_normals(u)]
-        mindp = min(float(n @ qa) for n, p in tris) / float(np.linalg.norm(qa))
+        mindp = min(dot3(n, qa) for n, p in tris) / norm3(qa)
         if mindp < 0.05:
             return None
         a32 = np.array(apex, dtype=np.float32).astype(np.float64)
         # the apex stays behind every triangle's plane after rounding
-        if any(float(n @ (p - a32)) < 1e-5 * (1.0 + float(np.abs(p).max())) for n, p in tris):
+        if any(dot3(n, p - a32) < 1e-5 * (1.0 + float(np.abs(p).max())) for n, p in tris):
             return None
         need = math.sqrt(max(0.0, 1.0 - mindp * mindp)) + 2e-3
         c = int(math.ceil(need * 32767.0))

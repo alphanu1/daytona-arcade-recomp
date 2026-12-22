@@ -120,10 +120,10 @@ if ! command -v pvrtex >/dev/null || (( ELF )); then
 fi
 command -v pvrtex >/dev/null || { print -u2 -r -- "pvrtex not on PATH after sourcing $ENDJINN_ROOT/environ.sh"; exit 2; }
 python3 -c 'import numpy, PIL' 2>/dev/null || { print -u2 -r -- "python3 needs numpy and Pillow"; exit 2; }
-# expected.sha256 is of numpy 2.4 (Python 3.13): numpy 2.5 rounds some world objects' coordinates and normals in their
-# last bit (prepare_world_objects.py sources), so world.dnm, course1-world.dnm and the world spans differ from it.
+# expected.sha256 is of numpy 2.4 (Python 3.13, Accelerate): with numpy 2.5 (OpenBLAS) the world spans differ from it
+# (world_spans.py's np.linalg.eigh follows the LAPACK).
 NUMPY=$(python3 -c 'import numpy, sys; print(numpy.__version__, sys.version.split()[0])')
-[[ $NUMPY == 2.4.* ]] || print -r -- "-- note: python3 $(command -v python3) has numpy ${NUMPY% *} (Python ${NUMPY#* }); expected.sha256 is of numpy 2.4"
+[[ $NUMPY == 2.4.* ]] || print -r -- "-- note: python3 $(command -v python3) has numpy ${NUMPY% *} (Python ${NUMPY#* }); expected.sha256 is of numpy 2.4 (the .dws files differ)"
 
 mkdir -p $OUT/stamps $OUT/logs $OUT/work $OUT/headers
 X=$OUT/work/export; W=$OUT/work; HD=$OUT/headers

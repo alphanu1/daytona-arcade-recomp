@@ -31,6 +31,7 @@ in the frame's draw bitmap 501520 or in its near bitmap 501540.
 ROM-derived output: write only below ignored build/ directories.
 """
 import argparse
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -364,13 +365,39 @@ def is_expert(actor):
     return actor['handler'] in EXPERT_ACTORS or (actor['handler'] == 0x22302c and actor['argument'] == STATUE_ROUTINE)
 
 
+def _fma32(a, b, c):
+    """float32 a*b+c with one rounding (the exact sum, then float32)."""
+    return np.float32(float(Fraction(float(a))*Fraction(float(b))+Fraction(float(c))))
+
+
+def mat_vec(m, p):
+    """float32 3x3 matrix times 3-vector, ((m0 p0 + m1 p1) + m2 p2) rounded after every product and sum. Not numpy's
+    matmul: its rounding follows the BLAS it links (Accelerate in the numpy 2.4 wheels, OpenBLAS's fused sums
+    elsewhere), and expected.sha256 is of this order."""
+    m = np.asarray(m, np.float32)
+    p = np.asarray(p, np.float32)
+    return ((m[:, 0]*p[0]+m[:, 1]*p[1]).astype(np.float32)+m[:, 2]*p[2]).astype(np.float32)
+
+
+def mat_mul(a, b):
+    """float32 3x3 matrix product, each entry fma(a1, b1, a0 b0) + a2 b2 in float32: the rounding of the numpy 2.4
+    wheels' sgemm (Accelerate) that expected.sha256 is of, independent of numpy's BLAS."""
+    a = np.asarray(a, np.float32)
+    b = np.asarray(b, np.float32)
+    out = np.empty((3, 3), np.float32)
+    for r in range(3):
+        for c in range(3):
+            out[r, c] = _fma32(a[r, 1], b[1, c], a[r, 0]*b[0, c])+a[r, 2]*b[2, c]
+    return out
+
+
 def matrix_of(ops):
     """The placement of an operation list (float32 3x4 rows: R | t), as nm_xa_pose_matrix composes it."""
     m = np.eye(3, dtype=np.float32)
     t = np.zeros(3, np.float32)
     for op in ops:
         if op[0] == 'T':
-            t = (t+m @ np.array(op[1:], np.float32)).astype(np.float32)
+            t = (t+mat_vec(m, op[1:])).astype(np.float32)
         elif op[0] == 'S':
             m = (m*np.array(op[1:], np.float32)[None, :]).astype(np.float32)
         else:
@@ -378,7 +405,7 @@ def matrix_of(ops):
             c, s = np.float32(math.cos(a)), np.float32(math.sin(a))
             r = {'RX': [[1, 0, 0], [0, c, s], [0, -s, c]], 'RY': [[c, 0, -s], [0, 1, 0], [s, 0, c]],
                  'RZ': [[c, s, 0], [-s, c, 0], [0, 0, 1]]}[op[0]]
-            m = (m @ np.array(r, np.float32)).astype(np.float32)
+            m = mat_mul(m, r)
     return m, t
 
 
@@ -387,8 +414,8 @@ def apply_ops(faces, ops):
     if not ops:
         return faces
     m, t = matrix_of(ops)
-    return [dict(head=f['head'], tail=f['tail'], normal=(m @ f['normal']).astype(np.float32),
-                 v=[((m @ p + t).astype(np.float32), u, v) for p, u, v in f['v']]) for f in faces]
+    return [dict(head=f['head'], tail=f['tail'], normal=mat_vec(m, f['normal']),
+                 v=[((mat_vec(m, p)+t).astype(np.float32), u, v) for p, u, v in f['v']]) for f in faces]
 
 
 def clock_frames(lists, list_faces, group):
@@ -742,12 +769,12 @@ def placed(faces, position, heading, roll=0):
     if roll:
         b = float(roll)*math.pi/32768.0
         cz, sz = np.float32(math.cos(b)), np.float32(math.sin(b))
-        rotation = (rotation @ np.array([[cz, sz, 0], [-sz, cz, 0], [0, 0, 1]], np.float32)).astype(np.float32)
+        rotation = mat_mul(rotation, [[cz, sz, 0], [-sz, cz, 0], [0, 0, 1]])
     t = np.array(position, np.float32)
     out = []
     for f in faces:
-        out.append(dict(head=f['head'], tail=f['tail'], normal=(rotation @ f['normal']).astype(np.float32),
-                        v=[((rotation @ p + t).astype(np.float32), u, v) for p, u, v in f['v']]))
+        out.append(dict(head=f['head'], tail=f['tail'], normal=mat_vec(rotation, f['normal']),
+                        v=[((mat_vec(rotation, p)+t).astype(np.float32), u, v) for p, u, v in f['v']]))
     return out
 
 

@@ -16,11 +16,12 @@ Needs: this repository with `extern/` fetched (`python3 scripts/setup.py` or
 `./setup.sh`; the recipe configures its own host build with
 `-DM2_DREAMCAST_NATIVE=ON`), CMake and a C++20 compiler, `python3` with numpy and Pillow,
 and the KOS/enDjinn Dreamcast toolchain (`pvrtex`; `sh-elf` for the ELFs).
-The sha256 of `expected.sha256` are of numpy 2.4 (2.4.2, Python 3.13.5): numpy 2.5
-(Homebrew's Python 3.15) rounds some world objects' coordinates and normals
-differently in their last bit (`prepare_world_objects.py sources`), so
-`world.dnm`, `course1-world.dnm` and the three `.dws` files differ; the
-script prints a note when `python3`'s numpy is not 2.4.
+The sha256 of `expected.sha256` are of numpy 2.4 (2.4.2, Python 3.13.5, its
+wheel's Accelerate BLAS/LAPACK). With numpy 2.5 (Homebrew's Python 3.15,
+OpenBLAS) every row is the same except the three `.dws` files:
+`world_spans.py` splits clusters by `np.linalg.eigh`, whose eigenvectors
+(sign, last bit) follow the LAPACK; the script prints a note when `python3`'s
+numpy is not 2.4.
 `ENDJINN_ROOT` defaults to `extern/endjinn` (`platform/dreamcast-native/scripts/fetch_endjinn.sh`); SH4ZAM
 comes from `platform/dreamcast-native/scripts/fetch_sh4zam.sh` (`extern/sh4zam`).
 The ROM set is MAME's `daytona93` (`.zip` or `.7z`); the sound ROMs are not
