@@ -1,21 +1,38 @@
 # The sound effect banks of build_sfx.sh: which rendered flows are resident together, and their sample coding.
 #   BANK CODING KEY...   KEY: a key of render.tsv (tools/prepare_sfx.cpp), or a hex range FIRST-LAST of keys with
 #                        the same prefix (9e01-9e2d). CODING: pcm8 (afx_vgm's default) or adpcm (afx_vgm --adpcm).
-# Every bank BANK becomes sfx/BANK.afb + sfx/BANK.dsx; code/audio/sfx.c loads sfx/race.* at start-up, before any music.
+# Every bank BANK becomes sfx/BANK.afb + sfx/BANK.dsx; code/audio/sfx.c loads sfx/race.* at start-up, before any music,
+# and code/audio/sound.c a track's phrase pack sfx/tNN.* with the track.
 #
 # race: everything a race can play, resident next to the race music. AICA budget (build_sfx.sh checks it): the
 # arena AICAflow reports (2,072,768 bytes) less the largest recording the native race plays (03 The King of Speed,
 # 1,561,766 bytes with its flow) leaves about 511 KB.
 #   e0..e9     the ten engine layers (rpm x6, opponent left/right, slip, skid): true loops, PCM8
 #   9e01-9e2d  channel 14's effect kit: crashes, wall rub, passes, skid and rev, air drill, tool drop, coin, signal
+#              without 9e01, 9e02, 9e09, 9e0f and 9e2a: the original never sends them (m2segment --trace-sound over all
+#              34 recipes/inputs scripts, 14 November 2026) and its program ROM names them nowhere but the test
+#              menu's effect table (9e09, 9e0f) or not at all. 9e2b and 9e2c stay until it is known whether 9e2d's
+#              code picks them by index.
 #   ae2109-c   the start voices THREE, TWO, ONE, GO
 #   ae2010     the crowd at every lap (9e11's sample: no bytes of its own), ae2002/ae2003 the slot machine
-#
-# voices: the announcer's phrases a race can play beyond the countdown (race_intent_data.h's rows and specials, the
-# lap call ae2101, the record ae2124, the finish calls ae2136..ae2138, ae2100): 50, 588 KB of ADPCM samples. They do
-# not fit beside the PCM8 race music: build_sfx.sh --voices stream (default) writes sfx/voices.pak for the streamed
-# slot (NATIVE_SFX_VOICE_STREAM=1); --voices resident adds them to the race bank (beside the race music in ADPCM).
+
 race pcm8 e0-e9
-race adpcm 9e01-9e2d
+race adpcm 9e03-9e08 9e0a-9e0e 9e10-9e29 9e2b-9e2d
 race adpcm ae2109-ae210c ae2010 ae2002 ae2003
-voices adpcm ae2100 ae2101 ae2105-ae2108 ae210f ae2111 ae2114-ae2117 ae211a ae2120-ae2131 ae2133-ae2138 ae2163-ae216d ae2170 ae2171
+
+# Phrase packs: a music track's phrases, loaded into AICA RAM with the track and freed with it (code/audio/sound.c),
+# so the announcer plays as resident effects. BANK is the track (sfx/tNN.afb + .dsx). The keys: what the original
+# requests while that track plays (its sound commands over all 34 recipes/inputs scripts, 16 November 2026), plus for
+# the race pieces every phrase their course's announcement rows can ask for (race_intent_data.h, the course's
+# alternate command of each row) and the general race phrases (the specials, the lap call ae2101, the record ae2124,
+# the finish calls ae2136..ae2138, the position calls ae2163..ae216b). ae2100 (start your engines) plays
+# at the select screen; it is also in Advanced's and Expert's packs, not Beginner's. ae2170/ae2171 are the other unit
+# setting's: in no pack.
+t02 adpcm ae2100 ae2112 ae2113 ae2158 ae215a-ae2160 ae2173 ae221c
+t03 adpcm ae2101 ae2105-ae2108 ae210f ae2111 ae2114-ae2117 ae211a ae2120 ae2121 ae2123-ae2125 ae2127-ae212c ae212f-ae2131 ae2133-ae2138 ae2163-ae216d ae220b ae2219
+t04 adpcm ae2100 ae2101 ae2105-ae2108 ae210f ae2111 ae2114 ae2115 ae2117 ae211a ae2120 ae2122 ae2124-ae212e ae2134-ae2138 ae2163-ae216f ae220b ae2215
+t05 adpcm ae2100 ae2101 ae2105-ae2108 ae210f ae2111 ae2114 ae2115 ae2117 ae211a ae2120 ae2122 ae2124-ae2126 ae2128 ae212a-ae212c ae212e ae212f ae2134-ae2138 ae216c-ae216f ae220b ae2217
+t11 adpcm ae211c ae2200 ae2202 ae2203
+t12 adpcm ae211c ae2200 ae2203
+t13 adpcm ae211c ae2200 ae2203
+t16 adpcm ae2155 ae2156 ae2159 ae2162

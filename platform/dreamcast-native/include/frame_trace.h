@@ -17,9 +17,14 @@ enum { NM_FT_WORLD_PREP,NM_FT_PLAYER_PREP,NM_FT_OPP_PREP,NM_FT_WORLD_OP,NM_FT_WO
     NM_FT_GENERAL,
     /* the updater's scene setup (practice_prepare) */
     NM_FT_S_PARTS,NM_FT_S_PLAYER,NM_FT_S_SHADOWS,NM_FT_S_SCENERY,NM_FT_S_CLOCKS,NM_FT_S_FRAME,NM_FT_S_LIGHT,
+    /* the far direct path (NATIVE_FAR_DIRECT): the frame's block tests, the opaque and punch-through spans */
+    NM_FT_FAR_PREP,NM_FT_FAR_OP,NM_FT_FAR_PT,
+    /* the world spans (NATIVE_WORLD_SPANS): the opaque and punch-through spans (their decisions are in wprep's time) */
+    NM_FT_WS_OP,NM_FT_WS_PT,
     NM_FT_GROUPS };
 #define NM_FT_NAMES "wprep","pprep","oprep","wop","wpt","pop","ppt","oop","opt","tr", \
-    "classify","marks","points","walk","wide","general","sparts","splayer","sshadows","sscenery","sclocks","sframe","slight"
+    "classify","marks","points","walk","wide","general","sparts","splayer","sshadows","sscenery","sclocks","sframe","slight", \
+    "fdprep","fdop","fdpt","wsop","wspt"
 #define NM_FT_MARK(group,start) do { const uint32_t ft_now=nm_ft_clock(); \
     nm_ft_group[group]+=nm_ft_delta(start,ft_now);++nm_ft_calls[group]; } while(0)
 extern uint32_t nm_ft_group[NM_FT_GROUPS];  /* this scene: counts of the clock */

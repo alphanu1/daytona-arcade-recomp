@@ -78,7 +78,7 @@ class Heap:
 
     # Owners whose blocks a library allocates (KOS threads, AICAflow, newlib's stdio buffers): plain malloc, never
     # raised to the game's alignment.
-    LIBRARY = {'voices worker thread', 'voices worker stack', 'AICAflow asset slots'}
+    LIBRARY = {'AICAflow asset slots'}
 
     def __init__(self, start, min_alignment=0):
         self.start = self.top_base = (start + 7) & ~7
@@ -231,6 +231,7 @@ class MeshPack:
         keep_material = None
         if stage is not None and flags & 2:
             keep_material = [(u32s(data, material_at + 32 * m + 24, 1)[0] & 0xff) <= stage for m in range(materials)]
+        self.mesh_corners = []
         for m in mesh:
             here = 0
             for f in range(m[3]):
@@ -238,6 +239,10 @@ class MeshPack:
                 if keep_material is None or keep_material[struct.unpack_from('<H', data, at + 8)[0]]:
                     here += data[at + 10]
             self.stream_corners += here; self.stream_mesh_corners = max(self.stream_mesh_corners, here)
+            self.mesh_corners.append(here)
+        self.mesh_face_first = [m[2] for m in mesh]; self.mesh_face_count = [m[3] for m in mesh]
+        self.span_meshes = set()   # make NATIVE_WORLD_SPANS=1: the meshes of the course's span file (world_spans)
+        self.span_faces = self.span_corners = self.span_strip_indices = 0
         padding_of = [u32s(data, mesh_at + 64 * m + 44, 5) for m in range(meshes)]
         self.stream_slot = max([1] + [p[1] + ((p[4] >> 16) if self.lod_groups else 0) for p in padding_of])
         self.stream_largest = max([1, self.largest_vertices] + live)
@@ -246,6 +251,20 @@ class MeshPack:
         # most light classes of one mesh (faces of one supplied normal and material).
         refs_at = table(vertices, 2)
         refs = struct.unpack_from('<%dH' % vertices, data, refs_at) if refs_at + 2 * vertices <= len(data) else None
+        # The pack's strips by mesh (DNM5+: after the face groups, 32 bytes a strip: first face, faces, vertices).
+        self.mesh_strip_indices = [0] * meshes
+        if self.strips and alignment == 32:
+            keep = offset
+            if groups: table(groups, 64)
+            strips_at = table(self.strips, 32)
+            first_of = sorted((m[2], at) for at, m in enumerate(mesh) if m[3])
+            import bisect
+            starts = [f for f, _ in first_of]
+            for s in range(self.strips):
+                face_first, _, strip_vertices = struct.unpack_from('<IHH', data, strips_at + 32 * s)
+                self.mesh_strip_indices[first_of[bisect.bisect_right(starts, face_first) - 1][1]] += strip_vertices
+            offset = keep
+            assert sum(self.mesh_strip_indices) == self.strip_indices, 'strip table'  
         self.car_positions = 0; self.car_classes = 1
         for vf, vc, ff, fc in mesh:
             seen, classes = set(), set()
@@ -303,6 +322,10 @@ class MeshPack:
         for c, (first, count) in enumerate(cells):
             for i in range(first, first + count):
                 points[c] += self.mesh_points[self.instance_meshes[i]]; faces[c] += self.mesh_faces[self.instance_meshes[i]]
+        if self.span_meshes:   # practice_world_bound: a cell mesh of the span file is no batch
+            for c, (first, count) in enumerate(cells):
+                points[c] = sum(self.mesh_points[self.instance_meshes[i]] for i in range(first, first + count) if self.instance_meshes[i] not in self.span_meshes)
+                faces[c] = sum(self.mesh_faces[self.instance_meshes[i]] for i in range(first, first + count) if self.instance_meshes[i] not in self.span_meshes)
         objects = self.instance_meshes[cell_instances:]
         best_points = best_faces = 0
         for z in range(16):
@@ -372,7 +395,7 @@ WORLD_STREAM_POOL = 448 * 1024
 def course_file(kind):
     if kind == 'visibility': return 'course%u.dnv' % COURSE if COURSE else 'scenery.dnv'
     if kind == 'actors.dna': return 'course%u-actors.dna' % COURSE
-    if kind in ('world.dnm', 'world.dnt', 'sky.dns'): return 'course%u-%s' % (COURSE, kind) if COURSE else kind
+    if kind in ('world.dnm', 'world.dnt', 'sky.dns', 'far.dfd', 'world.dws'): return 'course%u-%s' % (COURSE, kind) if COURSE else kind
     return kind.replace('course0', 'course%u' % COURSE)
 
 
@@ -403,7 +426,14 @@ def load_common_start(heap, assets, car, car_dnt):
 def face_tables(heap, source, pack, lit):
     name = 'world' if source else 'car'
     if pack.strips: heap.alloc(name + ' strip triangles', pack.faces * 2)
-    heap.alloc(name + ' emission faces', pack.faces * 32, 32)
+    # sq_ws_face_prefix: the span file's cell meshes hold the pack's first faces: no emission records for them
+    skip = 0
+    spans = getattr(pack, 'span_meshes', None)
+    if source and spans:
+        rest = [pack.mesh_face_first[m] for m in range(pack.meshes) if m not in spans and pack.mesh_face_count[m]]
+        skip = min(rest) if rest else pack.faces
+        if any(pack.mesh_face_first[m] + pack.mesh_face_count[m] > skip for m in spans): skip = 0
+    heap.alloc(name + ' emission faces', max(pack.faces - skip, 1) * 32, 32)
     if pack.strips: heap.alloc(name + ' strip corners', pack.strip_indices * 8, 32)
 
 
@@ -462,6 +492,7 @@ def world_files(heap, assets, world, world_dnt):
     heap.alloc('world instances', world.instances * 112, 32)
     heap.alloc('world FTRV check scratch', world.largest_vertices * 32, kind='scratch'); heap.release('world FTRV check scratch')
     heap.alloc('sky upload scratch', SKY_TEXTURE, 32, kind='scratch'); heap.release('sky upload scratch')
+    world.span_file = world_spans_file(heap, assets, world)   # practice_assets.c: before the frame bound
     clock = clock_frames(assets)   # practice_assets.c practice_clock_load, kept with the world pack
     if clock: heap.alloc('world clock frames', clock[0], 32)
     with_file(heap, 'world.dnt'); heap.alloc('world.dnt bindings, colours, palettes', world_dnt.metadata)
@@ -506,8 +537,10 @@ def world_streams(heap, world, cache=False):
         heap.alloc('world stream block offsets', meshes * 4)
         heap.alloc('world stream resident meshes', meshes * 2)
         return
-    records = world.faces * 96 + (world.strip_indices * 16 if world.strips else 0) + (world.stream_corners + world.faces) * 2
-    heap.alloc('world stream records', records + 31 * world.meshes, 32)
+    # (make NATIVE_WORLD_SPANS=1: the meshes of the course's span file have no records)
+    faces, corners, indices = world.faces - world.span_faces, world.stream_corners - world.span_corners, world.strip_indices - world.span_strip_indices
+    records = faces * 96 + (indices * 16 if world.strips else 0) + (corners + faces) * 2
+    heap.alloc('world stream records', records + 31 * (world.meshes - len(world.span_meshes)), 32)
     heap.release(scratch)
 
 
@@ -527,13 +560,26 @@ def presentation(heap, assets, hud_scratch=33 * 1024):
     heap.alloc('HUD upload scratch', hud_scratch, 32, kind='scratch'); heap.release('HUD upload scratch')
 
 
-VOICE_STREAM = False  # NATIVE_SFX_VOICE_STREAM=1 (the ELF's name has -voices): main reads it from --elf
+AFX_ASSET_SLOTS = 128  # afx_asset_reserve in nm_sound_init (code/audio/sound.c)
+AFX_SLOT_BYTES = 84  # AICAflow's afx_asset_slot_t (driver/sh4/src/host_internal.h)
+
+
+def grow_asset_slots(heap, need):
+    """AICAflow's table of asset handles when more than it holds are live at once: realloc, doubling (the new array,
+    then the old one freed; release() frees the oldest block of a name). Not with the reserve, unless it is short."""
+    slots = getattr(heap, 'afx_slots', 0)
+    if not slots: return
+    while slots < need:
+        heap.alloc('AICAflow asset slots', AFX_SLOT_BYTES * 2 * slots); heap.release('AICAflow asset slots'); slots *= 2
+    heap.afx_slots = slots
 
 
 def sound_effects(heap, assets):
-    """nm_sfx_init (code/audio/sfx.c), from nm_sound_init before any asset: the .dsx while its flows upload, the
-    directory (12 bytes a flow), the engine table and AICAflow's asset slots (80 bytes each, the array doubling from
-    16; music and bank included). Nothing without ASSET_DIR/sfx/race.dsx."""
+    """nm_sound_init (code/audio/sound.c): AICAflow's asset table reserved at once, AFX_ASSET_SLOTS of 84 bytes. Then
+    nm_sfx_init (code/audio/sfx.c) before any other asset: the .dsx while its flows upload, the directory (12 bytes a
+    flow) and the engine table. Only the table without ASSET_DIR/sfx/race.dsx."""
+    heap.alloc('AICAflow asset slots', AFX_SLOT_BYTES * AFX_ASSET_SLOTS)
+    heap.sfx_flows, heap.afx_slots = 0, AFX_ASSET_SLOTS
     dsx = Path(assets) / 'sfx' / 'race.dsx'
     if not dsx.is_file(): return
     data = dsx.read_bytes()
@@ -541,23 +587,9 @@ def sound_effects(heap, assets):
     heap.alloc('sound effects .dsx (while the flows upload)', len(data), kind='load')
     heap.alloc('sound effects directory', 12 * flows)
     if struct.unpack_from('<I', data, 16)[0]: heap.alloc('sound effects engine table', (8 * 128 * 3 + 2 * 16 * 3) * 2)
-    slots = 16
-    while slots < flows + 3: slots *= 2
-    heap.alloc('AICAflow asset slots', 80 * slots)
     heap.release('sound effects .dsx (while the flows upload)')
-    pak = Path(assets) / 'sfx' / 'voices.pak'
-    if VOICE_STREAM and pak.is_file():
-        # voice_init (NM_SFX_VOICE_STREAM): the pack's directory (read, then kept as entries), four slots of the
-        # largest phrase (its bank to a 32-byte end, then its flow) and the worker thread (8 KiB stack, its kthread_t).
-        head = pak.read_bytes()[:12 + 20 * 256]
-        count = struct.unpack_from('<I', head, 8)[0]
-        entries = [struct.unpack_from('<5I', head, 12 + 20 * i) for i in range(count)]
-        need = 4 * max((((bank + 31) & ~31) + flow + 31) & ~31 for _, _, bank, _, flow in entries)  # VOICE_SLOTS
-        heap.alloc('voices directory (read)', 20 * count, kind='load')
-        heap.alloc('voices directory', 20 * count)
-        heap.release('voices directory (read)')
-        heap.alloc('voices slots (four of the largest phrase)', need, 32)
-        heap.alloc('voices worker thread', 512); heap.alloc('voices worker stack', 8192)
+    heap.sfx_flows = flows
+    grow_asset_slots(heap, flows + 3)
 
 
 def load_head(heap, assets, car, car_dnt, world, world_dnt, profile):
@@ -604,6 +636,87 @@ def emission_tables(heap, source, dnt):
     heap.alloc(name + ' header pool', dnt.headers * 32, 32)
     heap.alloc(name + ' emission classes', dnt.classes * 32, 32)
     for label, size in scratch: heap.release('%s emission scratch: %s' % (name, label))
+
+
+# make NATIVE_FAR_DIRECT=1 (--far-direct, or an ELF named -fardirect): the course's far direct file (include/far_direct.h,
+# practice_assets.c after the world's attach: nm_fd_load reads it whole, nm_fd_open's strip map is load scratch) and the
+# renderer's tables of it (model_submission.h sq_fd_attach: headers, classes, block states, mappings).
+FAR_DIRECT = False
+
+
+def far_direct(heap, assets, world=None, streams=True):
+    path = Path(assets) / course_file('far.dfd')
+    if not FAR_DIRECT or not path.is_file(): return
+    data = path.read_bytes()
+    h = struct.unpack_from('<16I', data)
+    headers, blocks = h[7], h[6]
+    heap.alloc('far direct file', len(data), 32)
+    heap.alloc('far direct load scratch', ((8 * h[9] + 16 * h[10]) >> 5) + 1, 32, kind='scratch')
+    heap.release('far direct load scratch')
+    heap.alloc('far direct headers', 32 * headers, 32)
+    heap.alloc('far direct classes', 4 * headers, 32)
+    heap.alloc('far direct block states', blocks, 32)
+    heap.alloc('far direct mappings', 20 * headers, 32)
+    if world is not None and streams and (WORLD_STREAM_COURSES >> COURSE & 1 or WORLD_STREAM_POOL):
+        # sq_fd_attach: the punch-through faces by face group and by level (the reserve for the later lists)
+        heap.alloc('far direct punch-through faces by group', 2 * (world.groups + 1), 32)
+        heap.alloc('far direct punch-through faces by level', 8 * (world.lod_groups + 1), 32)
+
+
+# make NATIVE_WORLD_SPANS=1 (--world-spans, or an ELF named -spans): the course's span file (include/world_spans.h,
+# practice_assets.c before the world's frame bound: nm_ws_load reads it whole, nm_ws_open's strip map is load scratch),
+# the renderer's tables of it (model_submission.h sq_ws_attach: headers, classes, mappings, header runs, the two
+# lists), and what its cell meshes no longer take: points and faces of the frame bound, stream records.
+WORLD_SPANS = False
+
+
+def world_span_meshes(assets, world):
+    """Before the world's frame bound: the meshes of the course's span file."""
+    path = Path(assets) / course_file('world.dws')
+    world.span_meshes = set(); world.span_faces = world.span_corners = world.span_strip_indices = 0
+    if not WORLD_SPANS or not path.is_file(): return
+    data = path.read_bytes()
+    h = struct.unpack_from('<16I', data)
+    assert h[0] == 0x53574e44 and h[5] == world.meshes, path
+    cell_of = struct.unpack_from('<%dH' % h[5], data, 64)
+    world.span_meshes = {m for m, c in enumerate(cell_of) if c != 0xffff}
+    world.span_faces = sum(world.mesh_face_count[m] for m in world.span_meshes)
+    world.span_corners = sum(world.mesh_corners[m] for m in world.span_meshes)
+    world.span_strip_indices = sum(world.mesh_strip_indices[m] for m in world.span_meshes)
+
+
+def world_spans_file(heap, assets, world):
+    path = Path(assets) / course_file('world.dws')
+    if not WORLD_SPANS or not path.is_file(): return None
+    data = path.read_bytes()
+    h = struct.unpack_from('<16I', data)
+    heap.alloc('world spans file', len(data), 32)
+    heap.alloc('world spans load scratch', (h[13] >> 5) + 1, 32, kind='scratch')
+    heap.release('world spans load scratch')
+    return data
+
+
+def world_spans_tables(heap, data):
+    if data is None: return
+    h = struct.unpack_from('<16I', data)
+    headers = h[8]
+    at = 64
+    def table(count, stride):
+        nonlocal at
+        start = at; at = (at + count * stride + 31) & ~31
+        return start
+    table(h[5], 2); cells_at = table(h[7], 32); lods_at = table(h[10], 16)
+    lists = [0, 0]
+    for c in range(h[7]):
+        _, op, pt, lod_first, lod_count = struct.unpack_from('<IHHIH', data, cells_at + 32 * c)
+        lists[0] += op; lists[1] += pt
+        for g in range(lod_first, lod_first + lod_count):
+            counts = struct.unpack_from('<6B', data, lods_at + 16 * g + 4)
+            lists[0] += max(counts[0::2]); lists[1] += max(counts[1::2])
+    heap.alloc('world spans headers', 64 * headers, 32)   # sq_ws_header_t: header, mapping, run number
+    heap.alloc('world spans classes', 4 * headers, 32)
+    heap.alloc('world spans opaque list', 16 * (lists[0] + 1), 32)   # sq_ws_entry_t
+    heap.alloc('world spans punch-through list', 16 * (lists[1] + 1), 32)
 
 
 SMOKE_TIGHT = 0   # pieces a face with make NATIVE_SMOKE_TIGHT=1 (main: from the ELF's name), else 0
@@ -656,9 +769,11 @@ def render_load(heap, assets, car, car_dnt, world, world_dnt, streams=True, car_
         heap.alloc('world live specular faces', world.live_faces * 12, 32)
         heap.alloc('world live specular classes', world.live_faces * 44, 32)
         heap.alloc('world live specular rows', world.live_materials * 512, 32)
+    world_spans_tables(heap, getattr(world, 'span_file', None))   # sq_ws_attach, before the stream records
     if streams and WORLD_STREAM_COURSES >> COURSE & 1: world_streams(heap, world)
     elif streams and WORLD_STREAM_POOL: world_streams(heap, world, cache=True)
     heap.release('world material/luma lookup')  # nm_render_world_attach: load only (the walk takes the baked bindings)
+    far_direct(heap, assets, world, streams)
     presentation(heap, assets, 41 * 1024)  # hud_render.c: the largest sheet and the 8 KiB marks of the tight-table check
 
 
@@ -678,17 +793,34 @@ SQ_MARKS = 16384 + 32         # model_submission.h sq_marks: (vertices + 35) & ~
 ENJ_SEGMENTS = 5 * 2 * 544    # enj_render.c: two segments of each of the five lists, never freed
 VMU_WRITER = 16384 + 512 + 6656 + 512 + 2560   # game_save.c thread stack and kthread_t; vmufs.c directory, FAT, file
 CPU_PACKS = ('car.dnm (mesh pack)', 'car damage bodies', 'car hood variants', 'world.dnm (mesh pack)', 'world instances',
-             'world clock frames')
+             'world clock frames', 'far direct file', 'world spans file')
 # include/audio/music_select.h by course (501a94 = the course without a VR button) and music_map.h's tracks.
 RACE_TRACK, FINISH_TRACK, PODIUM_TRACK = (3, 5, 4), (7, 9, 8), (11, 13, 12)
 ADVERTISE_TRACK, GAME_START_TRACK, NAME_TRACK = 1, 2, 17
 
 
 def music(heap, assets, track):
-    """sound.c load_step: the bank streamed through the staging buffer (files unbuffered), then the flow read whole and
-    uploaded; both freed. The ADPCM copy (music/adpcm/) has the same flow."""
-    flow = Path(assets) / 'music' / ('t%02u.afx' % track)
+    """sound.c load_step: first the track's phrase pack, if it has one (sfx/tNN.afb streamed through the staging
+    buffer, its sfx/tNN.dsx read whole while sfx.c uploads its flows and keeps a directory of them, 12 bytes a flow,
+    until the next track's load; AICAflow's asset slots grow with the flows), then the recording: its bank streamed
+    through the staging buffer (files unbuffered), then the flow read whole and uploaded; both freed. A song's tNN.afm
+    is read the same way, in place of its flow. The ADPCM copy (music/adpcm/) has the same flow or song."""
+    flow = Path(assets) / 'music' / ('t%02u.afm' % track)
+    if not flow.is_file(): flow = flow.with_suffix('.afx')
     if not flow.is_file(): return
+    if getattr(heap, 'pack_kept', False):
+        heap.release('phrase pack directory'); heap.pack_kept = False
+    dsx = Path(assets) / 'sfx' / ('t%02u.dsx' % track)
+    if dsx.is_file():
+        data = dsx.read_bytes()
+        flows = struct.unpack_from('<I', data, 8)[0]
+        heap.alloc('phrase pack staging buffer', MUSIC_STAGING, 32, kind='scratch')
+        heap.release('phrase pack staging buffer')
+        heap.alloc('phrase pack .dsx (while the flows upload)', len(data), kind='scratch')
+        heap.alloc('phrase pack directory', 12 * flows)
+        heap.pack_kept = True
+        grow_asset_slots(heap, getattr(heap, 'sfx_flows', 0) + flows + 5)  # the banks, the recording's flow and song
+        heap.release('phrase pack .dsx (while the flows upload)')
     heap.alloc('music staging buffer', MUSIC_STAGING, 32, kind='scratch')
     heap.release('music staging buffer')
     heap.alloc('music flow (while it uploads)', flow.stat().st_size, kind='scratch')
@@ -753,7 +885,7 @@ class Session:
         key = self.course
         if key not in self.packs:
             car = MeshPack(self.assets / 'car.dnm'); world = MeshPack(self.assets / course_file('world.dnm'), max(self.stage - 1, 0))
-            world.frame_bound(self.assets / course_file('visibility'))
+            world_span_meshes(self.assets, world); world.frame_bound(self.assets / course_file('visibility'))
             for name in ('car-damage.dnb', 'car-hoods.dnb'):
                 damage = self.assets / name
                 if damage.is_file(): car.car_classes = max(car.car_classes, struct.unpack_from('<8I', damage.read_bytes())[7])
@@ -832,7 +964,7 @@ def session(assets, stage, image_end, courses, streams=True, car_stream=True, pr
 def run(assets, stage, profile, layout, image_end, streams=True, car_stream=True, late_capture=0):
     assets = Path(assets)
     car = MeshPack(assets / 'car.dnm'); world = MeshPack(assets / course_file('world.dnm'), max(stage - 1, 0))
-    if layout == 'tree': world.frame_bound(assets / course_file('visibility'))   # since 17 October (courses)
+    if layout == 'tree': world_span_meshes(assets, world); world.frame_bound(assets / course_file('visibility'))   # since 17 October (courses)
     for name in ('car-damage.dnb', 'car-hoods.dnb'):
         damage = assets / name
         if damage.is_file():   # nm_render_car_light_classes_reserve: the light class cache holds a variant's classes too
@@ -924,6 +1056,8 @@ def main():
     parser.add_argument('--course', type=int, default=0, choices=(0, 1, 2),
                         help='the race course slot (include/course_assets.h): its packs, world and sky by name')
     parser.add_argument('--no-streams', action='store_true', help='a NATIVE_SQ_STREAM=0 build: no prebuilt world or car streams')
+    parser.add_argument('--far-direct', action='store_true', help='a NATIVE_FAR_DIRECT=1 build: the courses\' far direct files')
+    parser.add_argument('--world-spans', action='store_true', help='a NATIVE_WORLD_SPANS=1 build: the courses\' world span files')
     parser.add_argument('--no-car-streams', action='store_true', help='a NATIVE_SQ_CAR_STREAM=0 build: no prebuilt car streams')
     parser.add_argument('--world-stream-courses', type=int, default=5, choices=range(8),
                         help='make NATIVE_WORLD_STREAM_COURSES: a bit per course whose world takes the prebuilt streams (default 5)')
@@ -937,13 +1071,16 @@ def main():
         return 1 if hardware_check() > 128 * 1024 else 0
     if not arguments.assets: parser.error('ASSET_DIR')
     globals()['COURSE'] = arguments.course
+    if arguments.far_direct: globals()['FAR_DIRECT'] = True
+    if arguments.world_spans: globals()['WORLD_SPANS'] = True
     globals()['WORLD_STREAM_COURSES'] = arguments.world_stream_courses
     globals()['WORLD_STREAM_POOL'] = arguments.stream_pool & ~31
     image_end = arguments.image_end
     if arguments.elf:
         nm = subprocess.run([sh_tool('nm'), arguments.elf], capture_output=True, text=True, check=True).stdout
         image_end = next(int(line.split()[0], 16) for line in nm.splitlines() if line.endswith(' _end'))
-        globals()['VOICE_STREAM'] = '-voices-' in Path(arguments.elf).name or Path(arguments.elf).name.endswith('-voices.elf')
+        globals()['FAR_DIRECT'] = '-fardirect' in Path(arguments.elf).name or arguments.far_direct
+        globals()['WORLD_SPANS'] = '-spans' in Path(arguments.elf).name or arguments.world_spans
         tight = re.search(r'-tight([123]?)-', Path(arguments.elf).name)
         if tight: globals()['SMOKE_TIGHT'] = int(tight.group(1) or 2)
     if arguments.late_capture and arguments.layout == 'head': parser.error('--late-capture models the tree layout only')

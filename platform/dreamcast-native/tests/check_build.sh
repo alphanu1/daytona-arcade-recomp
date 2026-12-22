@@ -132,7 +132,7 @@ if rg -n 'enj_sound_|snd_|no_soft_reset|soft_reset_enabled|enj_state_soft_reset_
     echo 'FAIL: sound only through AICAflow, PAL8-free, and the default exit chord preserved' >&2
     exit 1
 fi
-# AICAflow (firmware ABI 8) owns the AICA's SH4 interrupt for its status reports: nothing of the port hooks it.
+# AICAflow (status reports by interrupt since firmware ABI 8) owns the AICA's SH4 interrupt for its status reports: nothing of the port hooks it.
 if rg -n 'ASIC_EVT_SPU|asic_evt_' code include; then
     echo 'FAIL: the AICA interrupt (ASIC_EVT_SPU_IRQ) is AICAflow'"'"'s alone' >&2
     exit 1

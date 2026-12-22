@@ -2,9 +2,7 @@
  * and the size (the header says which form each case takes). Console only; a host build has nothing here (the
  * header maps the calls to the C library). The Makefile compiles this unit with -DNDEBUG: SH4ZAM's inline forms
  * assert their alignment and size requirements, which hold by construction below (a #define here would come too
- * late: the build's -include of finite.h has read the SH4ZAM headers already).
- * The C library's memmove below is the one call of this file that must stay the library's: the wrappers of the
- * header would come back here. */
+ * late: the build's -include of finite.h has read the SH4ZAM headers already). */
 #if defined(__DREAMCAST__) || defined(NM_MEM_SH4ZAM)
 #include "nm_mem.h"
 
@@ -55,9 +53,14 @@ void *nm_memcpy_(void *__restrict__ dst,const void *__restrict__ src,size_t byte
 void *nm_memmove_(void *dst,const void *src,size_t bytes) {
     const uintptr_t d=(uintptr_t)dst,s=(uintptr_t)src;
     if(d-s>=bytes) nm_copy_forward((uint8_t *)dst,(const uint8_t *)src,bytes,d<s ? 0 : 1); /* below the source, or apart */
-    else memmove(dst,src,bytes);                                                                /* a backward overlap */
+    else shz_memmove(dst,src,bytes);                                                            /* a backward overlap */
     return dst;
 }
+
+/* shz_memset8 once in the program: since SH4ZAM v0.11.0 it is inline code (about 80 bytes of loops) where v0.10.0
+ * called the library's one routine, and nm_memset_ below is inlined into callers whose size and alignment are
+ * known, so every such fill would carry its own copy (7.6 KiB of .text). Same routine, same bytes. */
+static __attribute__((noinline,noclone)) void nm_set8_(void *dst,uint64_t value,size_t bytes) { shz_memset8(dst,value,bytes); }
 
 void *nm_memset_(void *dst,int value,size_t bytes) {
     uint8_t *d=(uint8_t *)dst;
@@ -67,7 +70,7 @@ void *nm_memset_(void *dst,int value,size_t bytes) {
         bytes-=prelude;
         while(prelude--) *d++=byte;
         const size_t body=bytes&~(size_t)7u;
-        if(body) { shz_memset8(d,0x0101010101010101ull*byte,body); d+=body; bytes-=body; }
+        if(body) { nm_set8_(d,0x0101010101010101ull*byte,body); d+=body; bytes-=body; }
     }
     while(bytes--) *d++=byte;
     return dst;

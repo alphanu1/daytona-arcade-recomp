@@ -1068,8 +1068,9 @@ static inline int nm_player_finish_tick(const nm_drive_params_t *p,const nm_cont
 
 /* Active-player block frome5f4 through e0a4 (normal and held).
  * Earlier collision/race gates and other entity modes remain outside this
- * block. No board scheduler or snapshot refresh; one atomic native tick. */
-static inline int nm_player_active_step(const nm_drive_params_t *p, const nm_contact_pack_t *contact,
+ * block. No board scheduler or snapshot refresh; one atomic native tick.
+ * Out of line: a hot-layout entry (config/hot_layout*.tsv), as nm_race_movement_step. */
+static __attribute__((noinline,unused)) int nm_player_active_step(const nm_drive_params_t *p, const nm_contact_pack_t *contact,
         const nm_road_pack_t *road, const nm_path_pack_t *path,
         const nm_player_active_input_t *in, nm_player_t *state, nm_road_marks_t *marks) {
     if (!p || !contact || !in || !state || in->dynamics.course_slot != contact->slot) return 0;

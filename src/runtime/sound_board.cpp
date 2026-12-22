@@ -7,8 +7,9 @@
 
 namespace snd {
 
-SoundBoard::SoundBoard(const std::vector<uint8_t> &program, const std::vector<uint8_t> &pcm1, const std::vector<uint8_t> &pcm2)
-    : program_(program), pcm1_rom_(pcm1), pcm2_rom_(pcm2),
+SoundBoard::SoundBoard(const std::vector<uint8_t> &program, const std::vector<uint8_t> &pcm1, const std::vector<uint8_t> &pcm2,
+                       uint64_t ips)
+    : program_(program), pcm1_rom_(pcm1), pcm2_rom_(pcm2), ips_(ips),
       pcm1_(kPcmClock, pcm1_rom_.data(), uint32_t(pcm1_rom_.size())),
       pcm2_(kPcmClock, pcm2_rom_.data(), uint32_t(pcm2_rom_.size())) {
     if (program_.size() < 0x40000) throw rt::Fatal("sound program image missing or short (re-run the importer)");
@@ -16,12 +17,13 @@ SoundBoard::SoundBoard(const std::vector<uint8_t> &program, const std::vector<ui
     cpu_.dev = this;
     cpu_.reset();
     ym_.reset();
+    if (ips_ == kCycles) sched_.irq_cost = 44;
 }
 
 void SoundBoard::send(const uint8_t *bytes, size_t n) {
-    constexpr uint64_t kByteTime = kIps * kByteBits / kBaud; // instructions per byte on the line
+    const uint64_t byte_time = ips_ * kByteBits / kBaud; // counts per byte on the line
     for (size_t i = 0; i < n; ++i) {
-        const uint64_t at = std::max(line_free_, sched_.count) + kByteTime;
+        const uint64_t at = std::max(line_free_, sched_.count) + byte_time;
         line_free_ = at;
         const uint8_t b = bytes[i];
         sched_.at(at, [this, b] { rx_arrive(b); });
@@ -38,7 +40,7 @@ void SoundBoard::rx_arrive(uint8_t byte) {
 }
 
 void SoundBoard::advance(double seconds) {
-    const double want = seconds * double(kIps) + carry_;
+    const double want = seconds * double(ips_) + carry_;
     const uint64_t n = uint64_t(want);
     carry_ = want - double(n);
     run_to(sched_.count + n);
@@ -59,7 +61,7 @@ void SoundBoard::run_to(uint64_t count) {
 }
 
 void SoundBoard::render_fm_to(uint64_t count) {
-    const uint64_t due = count * kYmClock / (144 * kIps);
+    const uint64_t due = count * kYmClock / (144 * ips_);
     constexpr int kChunk = 256;
     ymfm::ym3438::output_data out[kChunk];
     while (fm_done_ < due) {
@@ -74,7 +76,7 @@ void SoundBoard::render_fm_to(uint64_t count) {
 }
 
 void SoundBoard::render_pcm_to(uint64_t count) {
-    const uint64_t due = count * kPcmClock / (224 * kIps);
+    const uint64_t due = count * kPcmClock / (224 * ips_);
     constexpr int kChunk = 256;
     float l1[kChunk], r1[kChunk], l2[kChunk], r2[kChunk];
     while (pcm_done_ < due) {
@@ -167,7 +169,7 @@ void SoundBoard::ymfm_set_timer(uint32_t tnum, int32_t duration_in_clocks) {
     const uint64_t base = in_timer_ == int(tnum) ? timer_due_clk_[tnum] : ym_clock_at(sched_.count);
     const uint64_t due = base + uint64_t(duration_in_clocks);
     timer_due_clk_[tnum] = due;
-    const uint64_t at = (due * kIps + kYmClock - 1) / kYmClock;
+    const uint64_t at = (due * ips_ + kYmClock - 1) / kYmClock;
     sched_.at(at, [this, tnum, gen] {
         if (timer_gen_[tnum] != gen) return; // re-armed or stopped since
         render_fm_to(sched_.count);

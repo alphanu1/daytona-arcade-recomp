@@ -18,6 +18,7 @@
 #include "render/scene/slot_glass.h"
 #include "nm_mem.h"
 #include "frame_trace.h"
+#include "render/scene/draw_distance.h"
 
 const nm_view_t nm_practice_render_view = {{320,220},{0,640,0,480},0.1f};
 void nm_practice_render_matrix(const float m[12]) {
@@ -61,16 +62,31 @@ int nm_practice_render_tunnel(nm_practice_scene_t *scene,int tunnel,int others_o
  * drawn-car count 5014f7 the opponents read on the next tick: only what is drawn for it changes. An opponent whose
  * body is less than N output rows tall is drawn with the level-1 body (15 faces, 51 vertices; level 2's has 71 and
  * 191, level 3's 89 and 244) and level 1's parts: no wheel or window meshes. Its shadow follows the arcade's level.
- * Rows: 480/384 * focus * 1.28 (the body meshes' height at every level) / view depth of the body origin. */
+ * Rows: 480/384 * focus * 1.28 (the body meshes' height at every level) / view depth of the body origin.
+ * NM_FLAT_CAR_PX=M (make NATIVE_FLAT_CAR_PX; 6, the default since 19 November) splits the step in two: under N rows
+ * the level-2 body (textured as level 3's, no wheel or window meshes), and the untextured level-1 body only under M
+ * rows. M = N is the single step above; 0 leaves level 1 to the arcade's own level (view depth over 100: 3.4 rows in
+ * the follow view). Hardware, Beginner's scripted race, registration a frame and late frames of 9,370: one step at
+ * 12 rows 8.09 ms and 1; M = 6 8.22 ms and 2; M = 0 8.51 ms and 2; no rule at all 8.54 ms and 2. */
 #ifndef NM_SMALL_CAR_PX
 #define NM_SMALL_CAR_PX 12
+#endif
+#ifndef NM_FLAT_CAR_PX
+#define NM_FLAT_CAR_PX (NM_SMALL_CAR_PX<6 ? NM_SMALL_CAR_PX : 6)
 #endif
 static inline unsigned practice_drawn_level(const nm_practice_scene_t *scene,unsigned car,unsigned level,
         const nm_instance_t *body) {
 #if NM_SMALL_CAR_PX
-    if(scene->attract_active || !car || level<2) return level;
+    if(!level || (!scene->attract_active && !car)) return level;
     const float rows_at_unit_depth=(480.0f/384.0f)*1.28f*body->focus[1];
-    return body->matrix[11]*(float)NM_SMALL_CAR_PX>rows_at_unit_depth ? 1u : level;
+    /* The arcade's level 1 is by view depth alone (over 100), whatever the lens: the cameras of the podium's and the
+     * attract's cinematics show such cars tens of rows tall. One of M rows or more is drawn textured. */
+    const float flat_rows=(float)NM_FLAT_CAR_PX; /* 0: level 1 stays the arcade's */
+    if(level==1) return flat_rows>0.0f && body->matrix[11]>0.0f &&
+        body->matrix[11]*flat_rows<=rows_at_unit_depth ? 2u : 1u;
+    if(scene->attract_active) return level;
+    if(body->matrix[11]*(float)NM_SMALL_CAR_PX<=rows_at_unit_depth) return level;
+    return body->matrix[11]*(float)NM_FLAT_CAR_PX>rows_at_unit_depth ? 1u : 2u;
 #else
     (void)scene;(void)car;(void)body;
     return level;
@@ -1019,7 +1035,10 @@ static __attribute__((noinline)) int practice_clock_place(nm_practice_scene_t *s
 /* The frame-counter animations (include/clock_actors.h): each group's condition and frame from this tick's values as
  * its handler reads them (clock_scene.h), or, for an actor's group, from the actor's last tick (expert_actors.h,
  * code/props_scene.c), the frame written into the world pack's tables and its instance placed. */
-static __attribute__((noinline)) int practice_clocks(nm_practice_scene_t *scene,const uint32_t bitmaps[16]) {
+/* arcade: the arcade's own bitmaps. A clock shown only by the far object cells (bitmaps has its cell, arcade has
+ * not) is drawn as its mesh stands, without the frame's rewrite: the animation is not visible that far away and
+ * the rewrite of a large group costs a millisecond. */
+static __attribute__((noinline)) int practice_clocks(nm_practice_scene_t *scene,const uint32_t bitmaps[16],const uint32_t arcade[16]) {
     const nm_clock_group_t *const groups=nm_clock_groups(scene->clock_data);
     nm_clock_input_t in;
     /* The podium's entry tick (03b84 arms the graph; its cars spawn on the next): the original's actors draw nothing.
@@ -1037,7 +1056,10 @@ static __attribute__((noinline)) int practice_clocks(nm_practice_scene_t *scene,
         const int frame=g->cond==NM_CLOCK_ACTOR ? (draw ? draw->frame : -1) : nm_clock_frame(g,&in);
         if(frame<0 || frame>=(int)g->frames) continue;
         const nm_instance_t *source=scene->world_sources+scene->clock_source[i];
-        nm_render_world_clock_frame(i,(unsigned)frame);
+        const uint32_t clock_word=source->padding[0];
+        const unsigned clock_cell=NM_OBJECT_CELL(clock_word);
+        if(arcade[(clock_word&NM_OBJECT_NEAR ? 8u : 0u)+(clock_cell>>5)]>>(clock_cell&31)&1u || g->cond==NM_CLOCK_ACTOR)
+            nm_render_world_clock_frame(i,(unsigned)frame);
         if(g->flags&NM_CLOCK_GROUP_PLACED ? !practice_clock_place(scene,source,i,draw) :
            !practice_object_place(scene,source,source->mesh,NM_OBJECT_CELL(source->padding[0]))) return 0;
     }
@@ -1075,6 +1097,66 @@ static void practice_ft_cars(const nm_practice_scene_t *scene) {
     }
 }
 #endif
+#if NM_FAR_LISTS
+/* Out of nm_practice_render_scenery, so that the hot layout (config/hot_layout.tsv) keeps its slots. */
+__attribute__((noinline)) static void practice_far_append(nm_practice_scene_t *scene) {
+    const nm_scenery_cells_t *cells=&scene->intro.cells; /* (inspect_paused: none drawn) */
+    /* Far lists (include/far_lists.h): the blocks the camera's section sees in cells outside the window, last, so
+     * that a full frame drops them first (model_submission.h). Render only: the window above is the arcade's. */
+    if(scene->far.storage && scene->far_cell && !scene->inspect_paused) {
+        uint32_t window[8]={0};
+        for(unsigned c=0;c<cells->draw_count;++c) window[cells->draw[c]>>5]|=1u<<(cells->draw[c]&31u);
+        float camera[3];
+        nm_far_camera(scene->view,camera);
+        const unsigned section=nm_far_section(&scene->far,camera);
+        for(unsigned e=scene->far.starts[section];e<scene->far.starts[section+1];++e) {
+            const unsigned i=scene->far.instances[e],cell=scene->far_cell[i];
+            if(window[cell>>5]>>(cell&31u)&1u) continue;
+            if(scene->world_header.instances>=scene->scenery.instances+scene->world_object_count) break;
+            const nm_instance_t *source=scene->world_sources+i;
+            nm_instance_t *out=scene->world_instances+scene->world_header.instances++;
+            shz_memcpy4(out,&scene->instance,sizeof(*out));
+            out->mesh=source->mesh; out->source_address=source->source_address;
+            out->padding[1]=NM_FAR_INSTANCE;
+        }
+    }
+}
+#endif
+#if NM_FAR_DIRECT
+/* The draw distance (render/scene/draw_distance.h): Enhanced at power-on, the debug menu's row (code/debug_menu.c). */
+int nm_draw_distance=NM_DRAW_DISTANCE_ENHANCED;
+/* This frame draws past the arcade's window: the course has a far direct file and the draw distance is Enhanced. */
+static inline int practice_far_on(const nm_practice_scene_t *scene) {
+    return scene->far_direct.storage && nm_draw_distance!=NM_DRAW_DISTANCE_ARCADE && !scene->inspect_paused;
+}
+#ifdef NM_DIAG_FAR_OFF_FROM
+/* make NATIVE_DIAG_FAR_OFF=FROM,TO (diagnostic): the draw distance Arcade from race tick FROM to TO, as the menu would
+ * switch it, and per stretch what far direct drew (model_renderer.h nm_render_far_direct_counts). */
+__attribute__((noinline)) static void practice_diag_far_off(const nm_practice_scene_t *scene) {
+    static unsigned long last[5];
+    if(scene->attract_active) return;
+    const uint32_t ticks=scene->race.ticks;
+    const int want=ticks>=NM_DIAG_FAR_OFF_FROM && ticks<NM_DIAG_FAR_OFF_TO ? NM_DRAW_DISTANCE_ARCADE : NM_DRAW_DISTANCE_ENHANCED;
+    if(want==nm_draw_distance) return;
+    unsigned long now[5],d[5];
+    nm_render_far_direct_counts(now);
+    for(unsigned i=0;i<5;++i) { d[i]=now[i]>=last[i] ? now[i]-last[i] : now[i]; last[i]=now[i]; } /* (a scene's report resets them) */
+    printf("DIAG far off: race tick %lu, draw distance %s from here; before it: far frames %lu (drawing %lu), blocks %lu, "
+        "TA vertices %lu, frames without far blocks %lu\n",(unsigned long)ticks,want ? "Enhanced" : "Arcade",d[0],d[1],d[2],d[3],d[4]);
+    nm_draw_distance=want;
+}
+#endif
+/* Far direct (include/far_direct.h): the camera and the window's cells for the renderer's far blocks, render only.
+ * Not called, the renderer prepares no far blocks this frame (model_submission.h sq_fd_prepare). */
+__attribute__((noinline)) static void practice_far_direct(nm_practice_scene_t *scene,unsigned section) {
+    const nm_scenery_cells_t *cells=&scene->intro.cells;
+    uint32_t window[8]={0};
+    for(unsigned c=0;c<cells->draw_count;++c) window[cells->draw[c]>>5]|=1u<<(cells->draw[c]&31u);
+    float camera[3];
+    nm_far_camera(scene->view,camera);
+    nm_render_far_direct_frame(camera,window,&scene->instance,section); /* its matrix: scene->view (nm_practice_render_scenery) */
+}
+#endif
 int nm_practice_render_scenery(nm_practice_scene_t *scene) {
     nm_scenery_cells_t cells;
     cells=scene->intro.cells;
@@ -1083,6 +1165,19 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
     shz_memcpy4(scene->instance.matrix,scene->view,sizeof(scene->view));
     scene->world_header.instances=0;
     if(!scene->world_sources) return 1; /* No world pack (a course without one, practice_assets.c). */
+#if NM_FAR_DIRECT
+    /* The camera's section of road, once a frame: the far object cells below and the renderer's far blocks. */
+#ifdef NM_DIAG_FAR_OFF_FROM
+    practice_diag_far_off(scene);
+#endif
+    unsigned far_section=0;
+    const int far_on=practice_far_on(scene); /* the same answer for the objects and the blocks of this frame */
+    if(far_on) {
+        float far_camera[3];
+        nm_far_camera(scene->view,far_camera);
+        far_section=nm_fd_section(&scene->far_direct,far_camera);
+    }
+#endif
     for (unsigned c=0;c<cells.draw_count;++c) {
         const nm_scenery_cell_t *cell=scene->scenery.cells+cells.draw[c];
         for (unsigned j=0;j<cell->count;++j) {
@@ -1107,6 +1202,16 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
         unsigned variant[NM_OBJECT_KINDS];
         const nm_scenery_cells_t *seen=scene->inspect_paused ? &scene->inspect_cells : &scene->intro.cells_previous;
         if(!nm_scenery_bitmaps(seen,bitmaps) || !practice_object_variants(scene,variant)) return 0;
+        /* The objects' own bitmaps: the arcade's, and with far direct the cells whose objects this section of road
+         * sees past the window (far_direct.h NM_FD_OBJECTS; render only). Cones keep the arcade's. */
+        uint32_t shown[16];
+        shz_memcpy4(shown,bitmaps,sizeof(shown));
+#if NM_FAR_DIRECT
+        if(far_on && scene->far_direct.object_cells) {
+            const uint32_t *far_cells=scene->far_direct.object_cells[far_section];
+            for(unsigned w=0;w<8;++w) { shown[w]|=far_cells[w]; shown[8+w]|=far_cells[w]; }
+        }
+#endif
         /* Selection runs (meshpack.h): one bitmap test per run; the wanted
          * variant is tried at its dense position, then looked for. */
         const nm_instance_t *const sources=scene->world_sources+scene->world_object_first;
@@ -1118,7 +1223,7 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
             const unsigned cell=NM_OBJECT_CELL(word),kind=NM_OBJECT_KIND(word);
             if(kind==NM_OBJECT_CONE) {
                 if(!practice_cones(scene,sources,j,end,(int)(bitmaps[cell>>5]>>(cell&31)&1u))) return 0;
-            } else if(kind<NM_OBJECT_KINDS && bitmaps[(word&NM_OBJECT_NEAR ? 8u : 0u)+(cell>>5)]>>(cell&31)&1u) {
+            } else if(kind<NM_OBJECT_KINDS && shown[(word&NM_OBJECT_NEAR ? 8u : 0u)+(cell>>5)]>>(cell&31)&1u) {
                 const unsigned want=practice_object_value(scene,variant,kind,cell),first=NM_OBJECT_VARIANT(word);
                 unsigned k=want>=first && j+(want-first)<end ? j+(want-first) : j;
                 if(NM_OBJECT_VARIANT(sources[k].padding[0])!=want) k=j;
@@ -1134,8 +1239,14 @@ int nm_practice_render_scenery(nm_practice_scene_t *scene) {
             }
             j=end;
         }
-        if(scene->clock_data && !practice_clocks(scene,bitmaps)) return 0;
+        if(scene->clock_data && !practice_clocks(scene,shown,bitmaps)) return 0;
     }
+#if NM_FAR_LISTS
+    practice_far_append(scene);
+#endif
+#if NM_FAR_DIRECT
+    if(far_on) practice_far_direct(scene,far_section);
+#endif
     return 1;
 }
 int nm_practice_render_check_transform(const float xyz[3], const float m[12], float w) {
@@ -1254,8 +1365,7 @@ static int practice_prepare(nm_practice_scene_t *scene) {
     enj_ctrlr_state_t **controllers=enj_ctrl_get_states();
     for(size_t i=0;i<enj_ctrl_states_length();++i) if(controllers[i]) {
         controller=controllers[i];
-        /* START held + B pressed toggles the inspector (A/X shift, Y and the D-pad pick the view, B alone resets
-         * the session: code/practice.c). */
+        /* START held + B pressed toggles the inspector (A/X shift, Y and the D-pad pick the view: code/practice.c). */
         if(PRACTICE_INSPECT_CHORD(controllers[i])) scene->inspect_paused=!scene->inspect_paused;
         /* Y steps the race view (code/practice.c) unless the inspector is paused. */
         if(scene->inspect_paused && controllers[i]->button.Y==ENJ_BUTTON_DOWN_THIS_FRAME)

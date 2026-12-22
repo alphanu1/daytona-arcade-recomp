@@ -1,0 +1,13 @@
+# The song cuts of recipes/music.afbm on the renders of recipes/build_music.sh --from-rom (ms), made by
+# tools/calibrate_music.py --sections; build_music.sh --from-rom puts them in place of music.afbm's.
+section t03 intro 0 13800
+section t03 a 13800 118918
+section t03 b 224039 267104 overlap=268903
+section t04 intro 0 9899
+section t04 a 9899 85240
+section t04 a_end 85240 94920
+section t04 b 170253 211721 overlap=214984
+section t05 intro 0 28299
+section t05 a 28299 110051
+section t05 a_end 110051 111360
+section t05 b 193119 250948 overlap=251600

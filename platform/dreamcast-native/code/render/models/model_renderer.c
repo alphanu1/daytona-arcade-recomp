@@ -44,7 +44,10 @@ alignas(32) static pvr_poly_hdr_t draw_inspect_headers[2];
  * course/camera coverage needs measured geometry partitioning, not silent cuts.
  * Retain order; skip identical consecutive headers within each list callback.
  * Each triangle needs at most 128 TA bytes, including an unshared header. */
-#define NM_DRAW_TA_BYTES (512u*1024u-64u*1024u)
+#ifndef NM_TA_KIB
+#define NM_TA_KIB 512u /* make NATIVE_TA_KIB: the TA vertex buffer of code/main.c */
+#endif
+#define NM_DRAW_TA_BYTES (NM_TA_KIB*1024u-64u*1024u)
 /* Triangles of one frame. No buffer is sized by this number: the emission
  * queues hold every face of the packs and the stream is bounded by its bytes
  * (draw_ta_fits: 448 KiB of the 512 KiB TA vertex buffer of code/main.c, the
@@ -803,6 +806,10 @@ int nm_render_init(const nm_pack_t *pack) {
     if(!sq_stream_run_check()) return 0;
     nm_loader_yield(0);
 #endif
+#if (NM_FAR_DIRECT || NM_WORLD_SPANS) && defined(__DREAMCAST__)
+    if(!sq_fd_strip_check()) return 0;
+    nm_loader_yield(0);
+#endif
 #if SQ_CAR_STREAMS && defined(__DREAMCAST__)
     if(!sq_car_face_check()) return 0;
     nm_loader_yield(0);
@@ -1335,6 +1342,12 @@ int nm_render_world_attach(const nm_pack_t *pack) {
     nm_loader_yield(0);
     if(!sq_ss_prepare(pack)) return 0;
     nm_loader_yield(0);
+#if NM_WORLD_SPANS
+    /* The course's span file (include/world_spans.h) against this world, before the stream records: its cell meshes
+     * get none. */
+    if(!sq_ws_attach(pack)) { puts("FAIL: world spans file does not fit the world pack"); return 0; }
+    nm_loader_yield(0);
+#endif
     /* The prebuilt world streams (model_submission.h, NM_SQ_STREAM): from the
      * emission records, the emission faces, the baked bindings, the plane
      * constants and the level-of-detail groups built above. */
@@ -1391,6 +1404,19 @@ __attribute__((always_inline)) inline int nm_render_enqueue_objects(const unsign
 }
 
 int nm_render_enqueue(void) { return nm_render_enqueue_objects(NULL,0,0); }
+#if NM_WORLD_SPANS
+void nm_render_world_spans(nm_ws_pack_t *pack) { sq_ws_pending=pack; }
+#endif
+#if NM_FAR_DIRECT
+int nm_render_far_direct_attach(nm_fd_pack_t *pack) { return sq_fd_attach(pack); }
+void nm_render_far_direct_frame(const float camera[3],const uint32_t window[8],const nm_instance_t *eye,unsigned section) { sq_fd_set_frame(camera,window,eye,section); }
+#ifdef NM_DIAG_FAR_OFF_FROM
+void nm_render_far_direct_counts(unsigned long out[5]) {
+    out[0]=sq_fd_stats.frames; out[1]=sq_fd_stats.drawn_frames; out[2]=(unsigned long)sq_fd_stats.blocks;
+    out[3]=(unsigned long)sq_fd_stats.vertices; out[4]=sq_fd_off_frames;
+}
+#endif
+#endif
 
 /* Vertices whose u,v the scene rewrites while it runs (window reflections).
  * The emitter takes texture coordinates from records built at load
@@ -1406,7 +1432,7 @@ void nm_render_release(void) {
     draw_inspect_strips=0; draw_inspect_stipple_release();
     for(unsigned s=0;s<2;++s) {
         free(sq_flat_strip_triangle[s]); sq_flat_strip_triangle[s]=NULL;
-        free(sq_emit_faces[s]); sq_emit_faces[s]=NULL; free(sq_strip_corners[s]); sq_strip_corners[s]=NULL;
+        free(sq_emit_table[s]); sq_emit_table[s]=NULL; sq_emit_faces[s]=NULL; free(sq_strip_corners[s]); sq_strip_corners[s]=NULL;
     }
     sq_dynamic_uv_count=0;
     free(sq_marks); sq_marks=NULL; sq_marks_size=0;
@@ -1433,6 +1459,12 @@ void nm_render_release(void) {
     clock_release(); world_clock.data=NULL;
     free(sq_baked_faces); sq_baked_faces=NULL;
     sq_stream_release();
+#if NM_FAR_DIRECT
+    sq_fd_release();
+#endif
+#if NM_WORLD_SPANS
+    sq_ws_release(); sq_ws_pending=NULL;
+#endif
     sq_car_stream_release();
     sq_translucent_release();
     sq_lod_release();

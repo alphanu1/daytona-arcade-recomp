@@ -23,6 +23,7 @@ public:
     uint64_t end_count = UINT64_MAX; // recompiled code returns once this is reached
     uint64_t next_count = UINT64_MAX;
     bool auto_irq = true;            // free run: take c.irq_line when the mask allows
+    uint32_t irq_cost = 0;           // counted on interrupt entry (44 when the count is in cycles: m2sndrecomp --cycles)
 
     bool boundary() {
         if (count < next_count && count < end_count) return false;
@@ -46,7 +47,7 @@ private:
             events_.erase(events_.begin());
             fn();
         }
-        if (auto_irq && c_.irq_line > c_.mask()) c_.take_irq(c_.irq_line);
+        if (auto_irq && c_.irq_line > c_.mask()) { c_.take_irq(c_.irq_line); count += irq_cost; }
         next_count = events_.empty() ? UINT64_MAX : events_.begin()->first;
         return c_.pc != pc || finished();
     }

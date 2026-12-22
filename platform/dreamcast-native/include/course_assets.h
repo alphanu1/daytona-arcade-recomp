@@ -27,7 +27,7 @@ static inline int nm_course_world_streams(unsigned course) { return course<3 && 
  * courseN-actors.dna for a world with frame-counter animations.
  * drive.dnd is shared. ROOT with or without a final '/'. */
 enum { NM_COURSE_DRIVE, NM_COURSE_CONTACT, NM_COURSE_ROAD, NM_COURSE_ROUTE, NM_COURSE_VISIBILITY,
-       NM_COURSE_WORLD, NM_COURSE_WORLD_MATERIALS, NM_COURSE_SKY, NM_COURSE_ACTORS };
+       NM_COURSE_WORLD, NM_COURSE_WORLD_MATERIALS, NM_COURSE_SKY, NM_COURSE_ACTORS, NM_COURSE_FAR, NM_COURSE_FAR_DIRECT, NM_COURSE_WORLD_SPANS };
 
 static inline int nm_course_asset(char *out,size_t size,const char *root,unsigned course,unsigned kind,unsigned route) {
     if(!out || !size || !root || course>2 || route>7) return 0;
@@ -54,6 +54,19 @@ static inline int nm_course_asset(char *out,size_t size,const char *root,unsigne
     case NM_COURSE_ACTORS: /* the frame-counter animations (include/clock_actors.h): Advanced's only so far */
         n=snprintf(out,size,"%s%scourse%u-actors.dna",root,slash,course);
         break;
+    case NM_COURSE_FAR: /* the far lists (include/far_lists.h) */
+        n=course ? snprintf(out,size,"%s%scourse%u-far.dnf",root,slash,course) : snprintf(out,size,"%s%sfar.dnf",root,slash);
+        break;
+#if NM_FAR_DIRECT
+    case NM_COURSE_FAR_DIRECT: /* the far direct file (include/far_direct.h; make NATIVE_FAR_DIRECT=1 only) */
+        n=course ? snprintf(out,size,"%s%scourse%u-far.dfd",root,slash,course) : snprintf(out,size,"%s%sfar.dfd",root,slash);
+        break;
+#endif
+#if NM_WORLD_SPANS
+    case NM_COURSE_WORLD_SPANS: /* the world spans file (include/world_spans.h; make NATIVE_WORLD_SPANS=1 only) */
+        n=course ? snprintf(out,size,"%s%scourse%u-world.dws",root,slash,course) : snprintf(out,size,"%s%sworld.dws",root,slash);
+        break;
+#endif
     default: return 0;
     }
     return n>0 && (size_t)n<size;

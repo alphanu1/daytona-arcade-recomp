@@ -1,0 +1,34 @@
+# How build_music.sh converts Daytona USA's soundtrack (vgmrips' Daytona USA (Sega Model 2) pack): an AICAforge
+# bank map (AFBM) that afx_vgm --map reads for each track, by its output name tNN. Timings only: no game data.
+# trim: every bank keeps only the sample frames its notes read before their envelope is down (host renders of all
+# 45 tracks identical, banks 21,929,818 -> 17,680,475 bytes, 14 November 2026).
+trim
+
+# The race pieces play intro, A, A, B and loop from the end of B back into A: songs that store A once.
+# Ticks are milliseconds of the recording. B's last stretch (to overlap=) repeats A's opening up to the
+# recording's loop point; notes there that are no copy of A's stay with B.
+song t03 "03 The King of Speed.vgz"
+section t03 intro 0      13799
+section t03 a     13799  118919
+section t03 b     224039 267105 overlap=268903
+order   t03 intro a a b loop=a
+# t03's samples in ADPCM, chosen by ear in the song (the sound budget page, 14 November 2026): the ones whose
+# ADPCM noise the mix hides; the rest stay PCM8. Named by their start in the sample ROM. Bank 1,184,748 -> 903,788 bytes.
+coding  t03 adpcm 002000 0103de 013bbc 014e36 01a906 026ccc 067db0 06bc93 0dbafa 200000 20589f 21315b 21f4d6 2294a5
+coding  t03 adpcm 231ddb 23ab23 24bd40 24cde2 29e7ff 2dcd3b 2df98f 2ef162 062ab4
+
+# t04 and t05 end A's two plays differently: A holds what both share, a_end the first play's ending;
+# the second ending opens B.
+song t04 "04 Let's Go Away.vgz"
+section t04 intro 0      9900
+section t04 a     9900   85238
+section t04 a_end 85238  94920
+section t04 b     170258 211725 overlap=214984
+order   t04 intro a a_end a b loop=a
+
+song t05 "05 Sky High.vgz"
+section t05 intro 0      28300
+section t05 a     28300  110056
+section t05 a_end 110056 111365
+section t05 b     193121 250946 overlap=251600
+order   t05 intro a a_end a b loop=a

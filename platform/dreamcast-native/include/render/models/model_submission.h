@@ -7,6 +7,56 @@
 #include "heap.h"
 #include "nm_mem.h"
 #include "scene_loader.h" /* nm_loader_yield: the load-time steps of a load in another screen's frames */
+#if NM_WORLD_SPANS
+/* World spans (include/world_spans.h, make NATIVE_WORLD_SPANS=1; the path is below, "World spans"): the cell meshes
+ * the course's file holds are no batches and have no stream records. */
+#include "world_spans.h"
+static nm_ws_pack_t *sq_ws;
+static nm_ws_pack_t *sq_ws_pending;          /* the scene's file, before the world is attached */
+static inline int sq_ws_mesh(unsigned m) { return sq_ws && sq_ws->mesh_cell[m]!=NM_WS_NONE; }
+static void sq_ws_begin(void);
+static void sq_ws_depths(void);
+static void sq_ws_take(const nm_pack_t *world,const nm_instance_t *inst,int bounds,const nm_view_t *view);
+#endif
+#if NM_FAR_LISTS
+#include "far_lists.h" /* NM_FAR_INSTANCE */
+/* The world faces a frame may hold before far blocks stop (NATIVE_FAR_FRAME_FACES): far detail fills what the
+ * window leaves, the most far pixels a face first (tools/far_blocks.py orders each section's list). 0: no limit. */
+#ifndef NM_FAR_FRAME_FACES
+#define NM_FAR_FRAME_FACES 0
+#endif
+static struct { uint32_t frames, far_frames, cut_frames, full_frames, max_faces, max_far; uint64_t faces, far_faces, cut_faces, full_faces;
+    uint32_t hist[17]; } sq_far_stats;
+static unsigned sq_far_faces,sq_far_cut,sq_far_full; /* this frame's far faces drawn, cut, dropped by a full frame */
+/* A far block the bounds accepted and the frame has room for: 1 to draw it, 0 when the frame's world faces would
+ * pass NM_FAR_FRAME_FACES. */
+__attribute__((noinline)) static int sq_far_take(unsigned faces,unsigned faces_used) {
+    if(NM_FAR_FRAME_FACES && faces_used+faces>NM_FAR_FRAME_FACES) { sq_far_cut+=faces; return 0; }
+    sq_far_faces+=faces; return 1;
+}
+__attribute__((noinline)) static void sq_far_frame(unsigned faces_used) {
+    ++sq_far_stats.frames; sq_far_stats.faces+=faces_used; sq_far_stats.far_faces+=sq_far_faces; sq_far_stats.cut_faces+=sq_far_cut;
+    sq_far_stats.far_frames+=sq_far_faces!=0; sq_far_stats.cut_frames+=sq_far_cut!=0;
+    if(faces_used>sq_far_stats.max_faces) sq_far_stats.max_faces=faces_used;
+    if(sq_far_faces>sq_far_stats.max_far) sq_far_stats.max_far=sq_far_faces;
+    ++sq_far_stats.hist[faces_used/500u<16u ? faces_used/500u : 16u];
+    sq_far_stats.full_faces+=sq_far_full; sq_far_stats.full_frames+=sq_far_full!=0;
+    sq_far_faces=sq_far_cut=sq_far_full=0;
+}
+static void sq_far_report(void) {
+    if(!sq_far_stats.frames) return;
+    printf("Native far lists drawn: %lu frames, world faces avg %lu max %lu; far faces avg %lu max %lu in %lu frames; "
+        "budget %u: %lu faces cut in %lu frames; world faces per frame by 500:",
+        (unsigned long)sq_far_stats.frames,(unsigned long)(sq_far_stats.faces/sq_far_stats.frames),(unsigned long)sq_far_stats.max_faces,
+        (unsigned long)(sq_far_stats.far_faces/sq_far_stats.frames),(unsigned long)sq_far_stats.max_far,
+        (unsigned long)sq_far_stats.far_frames,(unsigned)NM_FAR_FRAME_FACES,(unsigned long)sq_far_stats.cut_faces,
+        (unsigned long)sq_far_stats.cut_frames);
+    for(unsigned k=0;k<17;++k) printf(" %lu",(unsigned long)sq_far_stats.hist[k]);
+    printf("; dropped by a full frame: %lu faces in %lu frames",(unsigned long)sq_far_stats.full_faces,(unsigned long)sq_far_stats.full_frames);
+    printf("\n");
+    nm_memset(&sq_far_stats,0,sizeof(sq_far_stats));
+}
+#endif
 /* Renderer math in SH4ZAM's forms (FIPR dot products, the FSRRA reciprocal,
  * lerp): the car light classes (sq_class_light) and the triangle clipper
  * (sq_clip). They round differently from the exact forms, which the
@@ -1000,6 +1050,12 @@ static inline __attribute__((always_inline)) uint8_t *sq_corner_mark(uintptr_t m
 #define SQ_FACE_DYNAMIC_UV 0x8000u
 #define SQ_FACE_RUN 0x7fffu
 static nm_sq_face_t *sq_emit_faces[2];
+/* The world's table as allocated, and the faces it leaves out: the first sq_emit_skip faces of the pack, when they
+ * are exactly the faces of the cell meshes the course's span file draws (NATIVE_WORLD_SPANS: no path reads their
+ * records). sq_emit_faces[1] is then the table less that many records, so that a pack face number still indexes
+ * it. */
+static nm_sq_face_t *sq_emit_table[2];
+static unsigned sq_emit_skip;
 /* The same for a vertex of an offline strip, indexed like pack->strip_indices
  * and built with the emission faces: the corner word of its position
  * representative and its own u,v. A strip run (sq_emit_run) writes each of
@@ -2343,7 +2399,13 @@ static int sq_prepare_batch(nm_sq_batch_t *batch) {
     walk.facing=walk.face_planes && sq_facing_batch(&walk.facing_terms,inst,mesh,!source) ? &walk.facing_terms : NULL;
 #if SQ_STREAMS
     /* The record cache (sq_stream_idle): the meshes the frame walks. */
-    if(source && sq_stream_seen) sq_stream_seen[mesh-pack->meshes]=sq_stream_frame;
+#if NM_FAR_LISTS
+    /* A far block (include/far_lists.h) builds no records: the window's meshes keep the cache. */
+    if(source && sq_stream_seen && inst->padding[1]!=NM_FAR_INSTANCE)
+#else
+    if(source && sq_stream_seen)
+#endif
+        sq_stream_seen[mesh-pack->meshes]=sq_stream_frame;
     /* A world batch on the prebuilt stream: no face walk, no queue. */
     if(source && sq_stream_ready(&walk)) {
         nm_sq_stream_state_t *const state=sq_stream_states+(batch-sq_sources[1].batches);
@@ -2504,6 +2566,9 @@ static int sq_prepare_source(unsigned source, const nm_pack_t *pack) {
         nm_view_t view={0};
         if(pack->header->instances) sq_instance_view(pack,pack->instances,&view);
         nm_scenery_camera_prepare(&sq_scenery_camera,pack,&view);
+#if NM_WORLD_SPANS
+        sq_ws_begin();
+#endif
     }
     sq_sources[source].count=0;
     if(!source) sq_tr_count=0;
@@ -2577,9 +2642,22 @@ static int sq_prepare_source(unsigned source, const nm_pack_t *pack) {
 #endif
             SQ_COUNT(draw_instances_rejected,1); DRAW_PHASE_END(11,bounds_started); continue;
         }
+#if NM_WORLD_SPANS
+        /* A cell mesh of the course's span file: no batch; its spans are decided now (sq_ws_take). */
+        if(source && sq_ws_mesh(inst->mesh)) { sq_ws_take(pack,inst,bounds,&view); DRAW_PHASE_END(11,bounds_started); continue; }
+#endif
         if(sq_sources[source].count==sq_sources[source].batch_capacity ||
            mesh->vertex_count>sq_sources[source].point_capacity-points_used ||
-           mesh->face_count>sq_sources[source].face_capacity-faces_used) return 0;
+           mesh->face_count>sq_sources[source].face_capacity-faces_used) {
+#if NM_FAR_LISTS
+            /* A far block (include/far_lists.h) is extra: the frame drops it instead of failing. */
+            if(source && inst->padding[1]==NM_FAR_INSTANCE) { sq_far_full+=mesh->face_count; DRAW_PHASE_END(11,bounds_started); continue; }
+#endif
+            return 0;
+        }
+#if NM_FAR_LISTS
+        if(source && inst->padding[1]==NM_FAR_INSTANCE && !sq_far_take(mesh->face_count,faces_used)) { DRAW_PHASE_END(11,bounds_started); continue; }
+#endif
         nm_sq_batch_t *batch=sq_sources[source].batches+sq_sources[source].count++;
         *batch=(nm_sq_batch_t){mesh,view,sq_sources[source].points+points_used,
                                       sq_sources[source].bindings+faces_used};
@@ -2591,14 +2669,32 @@ static int sq_prepare_source(unsigned source, const nm_pack_t *pack) {
         points_used+=mesh->vertex_count; faces_used+=mesh->face_count;
         DRAW_PHASE_END(11,bounds_started);
     }
+#if NM_FAR_LISTS
+    if(source) sq_far_frame(faces_used);
+#endif
     return 1;
 }
 
 /* Textures and headers are immutable while a scene runs: a frame only
  * selects its instances here. */
+#if NM_FAR_DIRECT
+static void sq_fd_prepare(void); /* the far direct path's blocks of this frame (below, "Far direct") */
+static void sq_fd_stop_close(void);
+#endif
 static int sq_prepare(void) {
+#if NM_FAR_DIRECT
+    sq_fd_stop_close();      /* the frame before: its final TA use against what a stop left out */
+#endif
     draw_count=draw_header_count=0;
+#if NM_FAR_DIRECT
+    if(!(sq_prepare_source(0,draw_pack) && (!world_draw.pack || sq_prepare_source(1,world_draw.pack)))) return 0;
+    NM_FT_BEGIN(ft_fd);
+    sq_fd_prepare();
+    NM_FT_END(NM_FT_FAR_PREP,ft_fd);
+    return 1;
+#else
     return sq_prepare_source(0,draw_pack) && (!world_draw.pack || sq_prepare_source(1,world_draw.pack));
+#endif
 }
 
 /* Flat-shaded strips (palette-shaded cars, DNT6). With Gouraud off the PVR
@@ -2658,6 +2754,7 @@ static void sq_emit_faces_mark_dynamic(unsigned source,const nm_pack_t *pack,con
     for(unsigned m=0;m<original->meshes;++m) {
         const nm_mesh_t *mesh=pack->meshes+m;
         if(mesh->vertex_first>=low+count || mesh->vertex_first+mesh->vertex_count<=low) continue;
+        if(source && mesh->face_first<sq_emit_skip) continue; /* a cell mesh of the span file (drawn with the file's u, v) */
         for(unsigned f=0;f<mesh->face_count;++f) {
             const nm_face_t *face=pack->faces+mesh->face_first+f;
             for(unsigned v=0;v<face->count;++v)
@@ -2671,10 +2768,29 @@ static void sq_emit_faces_mark_dynamic(unsigned source,const nm_pack_t *pack,con
         }
     }
 }
+#if NM_WORLD_SPANS
+/* The faces at the head of the world pack that only the pending span file's meshes hold (0: none, or its meshes'
+ * faces are not the pack's first). */
+static unsigned sq_ws_face_prefix(const nm_pack_t *pack) {
+    const nm_ws_pack_t *const file=sq_ws_pending;
+    const nm_header_t *const original=pack->data;
+    if(!file || !file->storage || file->pack_meshes!=original->meshes || file->pack_faces!=original->faces) return 0;
+    unsigned prefix=original->faces;
+    for(unsigned m=0;m<original->meshes;++m)
+        if(file->mesh_cell[m]==NM_WS_NONE && pack->meshes[m].face_count && pack->meshes[m].face_first<prefix) prefix=pack->meshes[m].face_first;
+    for(unsigned m=0;m<original->meshes;++m)
+        if(file->mesh_cell[m]!=NM_WS_NONE && pack->meshes[m].face_first+pack->meshes[m].face_count>prefix) return 0;
+    return prefix;
+}
+#endif
 static int sq_emit_faces_prepare(unsigned source,const nm_pack_t *pack) {
-    free(sq_emit_faces[source]); sq_emit_faces[source]=NULL;
+    free(sq_emit_table[source]); sq_emit_table[source]=NULL; sq_emit_faces[source]=NULL;
     free(sq_strip_corners[source]); sq_strip_corners[source]=NULL;
     const nm_header_t *original=pack->data;
+    unsigned skip=0;
+#if NM_WORLD_SPANS
+    if(source) { skip=sq_ws_face_prefix(pack); sq_emit_skip=skip; }
+#endif
     for(unsigned m=0;m<original->meshes;++m)
         if(pack->meshes[m].vertex_count>SQ_CORNER_VERTICES || pack->meshes[m].face_count>SQ_FACE_RUN) {
             /* A corner word or a run length would not hold it: such a pack
@@ -2685,12 +2801,13 @@ static int sq_emit_faces_prepare(unsigned source,const nm_pack_t *pack) {
                 source,(unsigned)pack->meshes[m].vertex_count,(unsigned)pack->meshes[m].face_count);
             return 1;
         }
-    nm_sq_face_t *table=nm_heap_alloc(source ? "world emission faces" : "car emission faces",32,(original->faces ? original->faces : 1)*sizeof(*table));
-    if(!table) return 0;
+    nm_sq_face_t *const allocated=nm_heap_alloc(source ? "world emission faces" : "car emission faces",32,(original->faces>skip ? original->faces-skip : 1)*sizeof(*allocated));
+    if(!allocated) return 0;
+    nm_sq_face_t *const table=(nm_sq_face_t *)(void *)((uintptr_t)allocated-skip*sizeof(*allocated)); /* indexed by pack face from `skip` */
     nm_sq_strip_corner_t *strip_corners=NULL;
     if(sq_flat_strip_triangle[source]) {
         strip_corners=nm_heap_alloc(source ? "world strip corners" : "car strip corners",32,(original->padding[1] ? original->padding[1] : 1)*sizeof(*strip_corners));
-        if(!strip_corners) { free(table); return 0; }
+        if(!strip_corners) { free(allocated); return 0; }
         nm_memset(strip_corners,0,(original->padding[1] ? original->padding[1] : 1)*sizeof(*strip_corners));
     }
     /* No offline strip run takes a live specular face (sq_live_update rewrites its colour each frame, and a
@@ -2700,7 +2817,7 @@ static int sq_emit_faces_prepare(unsigned source,const nm_pack_t *pack) {
 #if defined(__DREAMCAST__) || defined(NM_HOST_BAKED_WORLD)
     if(source && sq_live_face_count && sq_flat_strip_triangle[source]) {
         live=nm_calloc((original->faces+7u)/8u,1);
-        if(!live) { free(table); free(strip_corners); return 0; }
+        if(!live) { free(allocated); free(strip_corners); return 0; }
         for(unsigned i=0;i<sq_live_face_count;++i) live[sq_live_faces[i].face>>3]|=(uint8_t)(1u<<(sq_live_faces[i].face&7u));
     }
 #endif
@@ -2708,6 +2825,7 @@ static int sq_emit_faces_prepare(unsigned source,const nm_pack_t *pack) {
     for(unsigned m=0;m<original->meshes;++m) {
         nm_loader_yield(0); /* a load in another screen's frames (scene_loader.h): one step */
         const nm_mesh_t *mesh=pack->meshes+m;
+        if(mesh->face_first<skip) continue; /* a cell mesh of the span file: no records, no strip corners */
         for(unsigned f=0;f<mesh->face_count;++f) {
             const nm_face_t *face=pack->faces+mesh->face_first+f;
             nm_sq_face_t *out=table+mesh->face_first+f;
@@ -2734,7 +2852,7 @@ static int sq_emit_faces_prepare(unsigned source,const nm_pack_t *pack) {
                 table[strip->face_first+f].strip=strip->vertex_first+triangle;
             }
             /* The strip's vertices: mesh-local indices, like a face's. */
-            if(strip->vertex_first+triangles+2u>original->padding[1]) { free(live); free(table); free(strip_corners); return 0; }
+            if(strip->vertex_first+triangles+2u>original->padding[1]) { free(live); free(allocated); free(strip_corners); return 0; }
             for(unsigned v=0;v<triangles+2u;++v) {
                 const unsigned index=pack->strip_indices[strip->vertex_first+v];
                 const nm_vertex_t *vertex=pack->vertices+mesh->vertex_first+index;
@@ -2746,7 +2864,7 @@ static int sq_emit_faces_prepare(unsigned source,const nm_pack_t *pack) {
     }
 #undef SQ_FACE_LIVE
     free(live);
-    sq_emit_faces[source]=table; sq_strip_corners[source]=strip_corners;
+    sq_emit_table[source]=allocated; sq_emit_faces[source]=table; sq_strip_corners[source]=strip_corners;
     for(unsigned i=0;i<sq_dynamic_uv_count;++i)
         sq_emit_faces_mark_dynamic(source,pack,sq_dynamic_uv[i].first,sq_dynamic_uv[i].count);
     return 1;
@@ -5854,6 +5972,9 @@ static void sq_stream_report(void) {
 }
 static void sq_stream_release(void) {
     sq_stream_report();
+#if NM_FAR_LISTS
+    sq_far_report();
+#endif
     free(sq_stream_faces); free(sq_stream_lists); free(sq_stream_meshes); free(sq_stream_table); free(sq_stream_states);
     free(sq_stream_plans); free(sq_stream_seen); free(sq_stream_offset); free(sq_stream_resident); free(sq_stream_scratch);
     sq_stream_faces=NULL; sq_stream_lists=NULL; sq_stream_meshes=NULL; sq_stream_table=NULL; sq_stream_states=NULL;
@@ -5913,6 +6034,9 @@ static void sq_stream_plan(const nm_pack_t *pack,unsigned m,uint8_t *seen,uint8_
     nm_sq_stream_span_t *const spans=entry->span;
     spans[0].first=spans[1].first=UINT16_MAX;
     if(mesh->face_count>UINT16_MAX || (sq_clock_meshes && sq_clock_meshes[m])) return; /* a frame-counter animation: its records would hold one frame */
+#if NM_WORLD_SPANS
+    if(sq_ws_mesh(m)) return; /* drawn from the course's span file: never a batch */
+#endif
     for(unsigned f=0;f<mesh->face_count;++f) {
         nm_sq_stream_span_t *const span=spans+sq_stream_cutout(pack,pack->faces+mesh->face_first+f);
         ++span->count;
@@ -6406,6 +6530,9 @@ static __attribute__((noinline)) void sq_road_depth_set(float scale) {
     if(!classes || !records || !sq_surface_bindings || !world_draw.materials) return;
     for(unsigned b=0;b<world_draw.materials->count;++b)
         if(sq_surface_bindings[b]) classes[records[b].group-classes].depth=scale;
+#if NM_WORLD_SPANS
+    sq_ws_depths();
+#endif
 #if SQ_STREAMS
     const nm_pack_t *const pack=sq_stream_pack;
     if(!sq_stream_faces || !pack) return;
@@ -7168,6 +7295,1188 @@ static void sq_submit_translucent(void *data) {
 #endif
 }
 
+#if NM_FAR_DIRECT || NM_WORLD_SPANS
+/* ---- Far direct (include/far_direct.h, make NATIVE_FAR_DIRECT=1) -----------------------------------------------
+ * Render only. The far faces of the course (cells outside the arcade's 5x5 window) from their own file: no world
+ * instance, batch, point cache, face queue or stream record. At attach (after the world's emission records) each
+ * strip's colour is written from its binding, once; each header record gets its class's pooled header with the
+ * culling bits of its record (one-sided faces and the sides of two-luma faces: the PVR culls their back,
+ * include/far_direct.h); per frame its depth factor (class depth, the road class's included, times the layer's)
+ * and UV mapping (u, v from the vertex table's integers as the game's corner writer forms them). Per frame (sq_fd_prepare, after the world's instances): the camera's section, its blocks in
+ * priority order: a block whose cell the window draws, or whose bounds lie outside the view, is not drawn; the rest
+ * are drawn whole (2: inside the guard box, nearer than the far plane) or through the clip path (1), while their
+ * vertices fit NM_FAR_DIRECT_TA (the safety net: blocks past it are cut, counted). The list callbacks (sq_fd_submit)
+ * then write the section's spans of the kept blocks, a header where it changes, each within the frame's TA budget
+ * (draw_ta_fits, as every emitter) less what the lists after it may need (sq_fd_later_blocks): a frame never fails
+ * for the far blocks, it draws fewer of them (counted: "TA budget stops"). */
+static inline __attribute__((always_inline)) void sq_fd_put(uint32_t flags,float x,float y,float z,float u,float v,uint32_t argb) {
+    pvr_vertex_t *const out=pvr_dr_target();
+    out->flags=flags; out->x=x; out->y=y; out->z=z; out->u=u; out->v=v;
+    out->argb=argb; out->oargb=0;
+    pvr_dr_commit(out);
+}
+#define FD_PUT(flags,x,y,z,u,v,argb) sq_fd_put((flags),(x),(y),(z),(u),(v),(argb))
+#include "render/models/far_direct_emit.h"
+#ifdef __DREAMCAST__
+#include <kos/thread.h>
+/* Before the first frame: nm_fd_put_strip_sh4 against the C form (nm_fd_vertex_words), into two RAM buffers instead
+ * of the store queues: strips of 3 to 16 vertices of both stream forms (linear, indexed), a projection with every
+ * term set, a mapping with an origin and a scale, texture coordinates to 65535. The two vertices a strip leaves in
+ * a and b are compared, all eight words, and the strip it returns. */
+static __attribute__((noinline)) int sq_fd_strip_check(void) {
+    alignas(32) nm_fd_vertex_t world[24];
+    alignas(32) uint8_t linear[8u+16u*16u],indexed[8u+2u*16u];
+    alignas(32) pvr_vertex_t written[2],expected[16];
+    alignas(32) nm_fd_view_t view;
+    nm_memset(&view,0,sizeof(view));
+    static const float m[12]={0.92f,-0.11f,0.37f, 0.08f,0.99f,0.05f, -0.38f,0.03f,0.93f, 12.5f,-3.25f,40.0f};
+    for(unsigned k=0;k<12;++k) view.m[k]=m[k];
+    view.sx=310.25f*(640.0f/496.0f); view.sy=297.5f*(480.0f/384.0f); view.cx=248.0f*(640.0f/496.0f); view.cy=192.0f*(480.0f/384.0f);
+    nm_fd_view_project(&view);
+    const nm_fd_mapping_t map={0.5f*(1.0f+3.0f/1024.0f),{128.0f,-17.5f},{1.0f/256.0f,0.00390625f*0.75f}};
+    for(unsigned k=0;k<24;++k) {
+        world[k].x=-40.0f+(float)k*3.75f; world[k].y=7.0f-(float)k*1.5f; world[k].z=5.0f+(float)k*11.125f;
+        world[k].u=(uint16_t)(k*2731u+(k&1 ? 65535u-k*5462u : 0u)); world[k].v=(uint16_t)(65535u-k*977u);
+    }
+    shz_xmtrx_load_4x4((const shz_mat4x4_t *)(const void *)view.project);
+    for(unsigned form=0;form<2;++form) for(unsigned n=3;n<=16;++n) {
+        nm_fd_strip_t *const strip=(nm_fd_strip_t *)(void *)(form ? indexed : linear);
+        strip->count=(uint16_t)n; strip->binding=0; strip->argb=0xff102030u+n*0x00010203u;
+        for(unsigned k=0;k<n;++k) {
+            const unsigned at=(k*7u+3u+n)%24u;
+            if(form) ((uint16_t *)(void *)(strip+1))[k]=(uint16_t)at;
+            else ((nm_fd_vertex_t *)(void *)(strip+1))[k]=world[at];
+            float words[5];
+            nm_fd_vertex_words(&view,&map,world+at,words);
+            expected[k]=(pvr_vertex_t){.flags=k+1u==n ? FD_VERTEX_EOL : FD_VERTEX,.x=words[0],.y=words[1],.z=words[2],
+                .u=words[3],.v=words[4],.argb=strip->argb,.oargb=0};
+        }
+        const nm_fd_vertex_t *const base=form ? world : NULL;
+        nm_memset(written,0xa5,sizeof(written));
+        const nm_fd_strip_t *const next=nm_fd_put_strip_sh4(strip,base,&map,(uintptr_t)(written+0)+32u,(uintptr_t)(written+1)+32u);
+        if(next!=nm_fd_next(strip,base)) { printf("FAIL: far direct strip writer, %s strip of %u: wrong next strip\n",form ? "indexed" : "linear",n); return 0; }
+        for(unsigned k=n-2u;k<n;++k)
+            if(memcmp(written+(k&1u),expected+k,sizeof(pvr_vertex_t))) {
+                printf("FAIL: far direct strip writer differs from the C form (%s strip of %u, vertex %u)\n",form ? "indexed" : "linear",n,k);
+                return 0;
+            }
+    }
+    /* The span writer (nm_fd_put_span_sh4): spans of 1 to 6 strips of 3 to 9 vertices, both forms. A vertex goes to
+     * the two targets in turn through the whole span; the last vertex each target holds, the strip after the span
+     * and the target it returns are compared. */
+    static alignas(32) uint8_t span_linear[6u*(8u+16u*9u)+32u],span_indexed[6u*(8u+2u*10u)+32u];
+    alignas(32) pvr_vertex_t targets[4];
+    pvr_vertex_t *const pair=((uintptr_t)targets&32u) ? targets+1 : targets; /* 64-byte aligned: the two store queues' addresses */
+    for(unsigned form=0;form<2;++form) for(unsigned strips=1;strips<=6;++strips) {
+        const nm_fd_vertex_t *const base=form ? world : NULL;
+        uint8_t *const stream=form ? span_indexed : span_linear;
+        uint32_t offset=0;
+        pvr_vertex_t last[2];
+        unsigned total=0;
+        nm_memset(last,0,sizeof(last));
+        for(unsigned j=0;j<strips;++j) {
+            const unsigned n=3u+(j*5u+strips)%7u;
+            nm_fd_strip_t *const strip=(nm_fd_strip_t *)(void *)(stream+offset);
+            strip->count=(uint16_t)n; strip->binding=(uint16_t)(0x8000u+j); strip->argb=0xff405060u+j*0x00030201u+strips;
+            for(unsigned k=0;k<n;++k,++total) {
+                const unsigned at=(k*5u+j*3u+strips)%24u;
+                if(form) ((uint16_t *)(void *)(strip+1))[k]=(uint16_t)at;
+                else ((nm_fd_vertex_t *)(void *)(strip+1))[k]=world[at];
+                float words[5];
+                nm_fd_vertex_words(&view,&map,world+at,words);
+                last[total&1u]=(pvr_vertex_t){.flags=k+1u==n ? FD_VERTEX_EOL : FD_VERTEX,.x=words[0],.y=words[1],.z=words[2],
+                    .u=words[3],.v=words[4],.argb=strip->argb,.oargb=0};
+            }
+            offset+=form ? 8u+2u*((n+1u)&~1u) : 8u+16u*n;
+        }
+        nm_memset(pair,0xa5,2u*sizeof(*pair));
+        const nm_fd_strip_t *next=NULL;
+        /* `target` is the queue written last: the first vertex goes to the other one, pair[0] */
+        const uint32_t end=nm_fd_put_span_sh4((const nm_fd_strip_t *)(const void *)stream,strips,base,&map,(uint32_t)(uintptr_t)(pair+1),&next);
+        if((const uint8_t *)(const void *)next!=stream+offset || end!=(uint32_t)(uintptr_t)(pair+((total-1u)&1u)) ||
+           memcmp(pair,last,sizeof(last))) {
+            printf("FAIL: far direct span writer differs from the C form (%s span of %u strips, %u vertices)\n",form ? "indexed" : "linear",strips,total);
+            return 0;
+        }
+    }
+    puts("Native far direct strip writer PASS: linear and indexed strips of 3 to 16 vertices equal the C form, all eight words; "
+        "spans of 1 to 6 strips too");
+    return 1;
+}
+/* Once, at the first frame with far blocks (the main thread, between two scenes): what the PVR does with the far
+ * direct headers' culling, on hardware. A scene rendered to a 64x32 texture: the left half under PVR_CULLING_CCW (the
+ * culled headers' mode), the right half the same under PVR_CULLING_NONE; a quad strip whose even triangles are
+ * clockwise on screen (far_direct.py's orientation of the faces under culled headers: both triangles must stay), the
+ * same strip reversed (both culled), and slivers of 0.05, 0.2, 0.5 and 1 square pixels, clockwise (none may be
+ * culled: the PVR's small-polygon cull, FPU_CULL_VAL at 0x78, which KOS leaves as the boot ROM sets it). If culled
+ * slivers stay unculled, FPU_CULL_VAL is set to 0 (render only: no other header of the game culls) and the scene drawn
+ * again. One line with the counts; FAIL when the culled direction is wrong. */
+static int sq_fd_hardware_checked;
+static void sq_fd_test_header(pvr_cull_mode_t cull) {
+    pvr_poly_cxt_t cxt;
+    pvr_poly_cxt_col(&cxt,PVR_LIST_OP_POLY);
+    cxt.gen.culling=cull; cxt.depth.comparison=PVR_DEPTHCMP_ALWAYS;
+    pvr_poly_hdr_t *const header=pvr_dr_target();
+    pvr_poly_compile(header,&cxt);
+    pvr_dr_commit(header);
+}
+static void sq_fd_test_vertex(float x,float y,int last) {
+    pvr_vertex_t *const v=pvr_dr_target();
+    v->flags=last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX; v->x=x; v->y=y; v->z=1.0f; v->u=v->v=0;
+    v->argb=0xff00ff00u; v->oargb=0;
+    pvr_dr_commit(v);
+}
+static const float sq_fd_slivers[4]={0.05f,0.2f,0.5f,1.0f};
+static int sq_fd_test_scene(pvr_ptr_t txr,unsigned width,unsigned height,unsigned stride,volatile uint32_t *words,unsigned bytes) {
+    for(unsigned i=0;i<bytes/4u;++i) words[i]=0x5a5a5a5au;
+    pvr_wait_ready();
+    pvr_wait_render_done();
+    if(pvr_scene_begin_rtt(txr,width,height,stride)<0) return 0;
+    pvr_list_begin(PVR_LIST_OP_POLY);
+    for(unsigned half=0;half<2;++half) {
+        const float x0=half ? 32.0f : 0.0f;
+        sq_fd_test_header(half ? PVR_CULLING_NONE : PVR_CULLING_CCW);
+        /* the clockwise strip: triangle 0 (1,1) (14,1) (1,14) clockwise with y down, triangle 1 by the strip rule */
+        sq_fd_test_vertex(x0+1,1,0); sq_fd_test_vertex(x0+14,1,0); sq_fd_test_vertex(x0+1,14,0); sq_fd_test_vertex(x0+14,14,1);
+        /* the same reversed */
+        sq_fd_test_vertex(x0+17,1,0); sq_fd_test_vertex(x0+17,14,0); sq_fd_test_vertex(x0+30,1,0); sq_fd_test_vertex(x0+30,14,1);
+        /* slivers along the diagonal through (x, y) and (x+0.5, y+0.5), both inside, area a: A, C, B clockwise */
+        for(unsigned i=0;i<4;++i) {
+            const float x=x0+4.0f+7.0f*(float)i,y=24.0f,h=sq_fd_slivers[i]/1.4f,e=0.25f*h;
+            sq_fd_test_vertex(x-0.4f-e,y-0.4f+e,0); sq_fd_test_vertex(x+0.3f+h-e,y+0.3f-h+e,0); sq_fd_test_vertex(x+1.0f-e,y+1.0f+e,1);
+        }
+    }
+    pvr_list_finish();
+    pvr_scene_finish();
+    pvr_wait_ready();
+    /* The render: the background reaches the corners of both halves. */
+    for(unsigned t=0;t<200;++t) {
+        pvr_wait_render_done();
+        if(words[bytes/4u-1u]!=0x5a5a5a5au && words[(height-1u)*stride*2u/4u]!=0x5a5a5a5au) {
+            pvr_wait_render_done();
+            thd_sleep(2);
+            return 1;
+        }
+        thd_sleep(1);
+    }
+    return 0;
+}
+static __attribute__((noinline,cold)) void sq_fd_hardware_check(void) {
+    sq_fd_hardware_checked=1;
+    static const uint8_t bytes_of[8]={2,2,2,2,3,4,4,4};
+    const unsigned mode=(unsigned)(PVR_GET(PVR_FB_CFG_2)&7u),bpp=bytes_of[mode];
+    const unsigned width=64,height=32,stride=width*bpp/2u,bytes=height*stride*2u;
+    pvr_ptr_t txr=pvr_mem_malloc(bytes);
+    if(!txr) { puts("Native far direct hardware check: no texture memory, not run"); return; }
+    volatile uint32_t *const words=(volatile uint32_t *)txr;
+    const uint32_t cull_val=PVR_GET(PVR_OBJECT_CLIP);
+    for(unsigned pass=0;pass<2;++pass) {
+        if(!sq_fd_test_scene(txr,width,height,stride,words,bytes)) { puts("Native far direct hardware check: the test scene did not render, not run"); break; }
+        /* pixel (x, y): bpp bytes at y*stride*2 + x*bpp (32-bit reads of video memory) */
+        #define SQ_FD_PIXEL(x,y) ({ uint32_t at_=(uint32_t)(y)*stride*2u+(uint32_t)(x)*bpp,value_=0; \
+            for(unsigned b_=0;b_<bpp;++b_) value_|=((words[(at_+b_)/4u]>>(8u*((at_+b_)&3u)))&0xffu)<<(8u*b_); value_; })
+        unsigned quads[2][4],slivers[2][4];
+        for(unsigned half=0;half<2;++half) {
+            const unsigned x0=half ? 32u : 0u;
+            const uint32_t background=SQ_FD_PIXEL(x0+31u,31u);
+            static const uint8_t at[4][2]={{4,4},{11,11},{20,4},{27,11}};
+            for(unsigned k=0;k<4;++k) quads[half][k]=SQ_FD_PIXEL(x0+at[k][0],at[k][1])!=background;
+            for(unsigned i=0;i<4;++i) {
+                unsigned drawn=0;
+                for(unsigned y=21;y<=27;++y) for(unsigned x=x0+1u+7u*i;x<=x0+7u+7u*i;++x) drawn+=SQ_FD_PIXEL(x,y)!=background;
+                slivers[half][i]=drawn;
+            }
+        }
+        #undef SQ_FD_PIXEL
+        const int direction=quads[0][0] && quads[0][1] && !quads[0][2] && !quads[0][3] && quads[1][0] && quads[1][1] && quads[1][2] && quads[1][3];
+        unsigned small=0;
+        for(unsigned i=0;i<4;++i) small+=slivers[0][i]<slivers[1][i];
+        printf("Native far direct hardware check %s: pixel mode %u, FPU_CULL_VAL 0x%08lx; PVR_CULLING_CCW: clockwise strip %u%u, "
+            "reversed %u%u (unculled %u%u, %u%u); sliver pixels culled/unculled 0.05 px2 %u/%u, 0.2 %u/%u, 0.5 %u/%u, 1 %u/%u\n",
+            direction ? "PASS" : "FAIL",mode,(unsigned long)PVR_GET(PVR_OBJECT_CLIP),quads[0][0],quads[0][1],quads[0][2],quads[0][3],
+            quads[1][0],quads[1][1],quads[1][2],quads[1][3],slivers[0][0],slivers[1][0],slivers[0][1],slivers[1][1],
+            slivers[0][2],slivers[1][2],slivers[0][3],slivers[1][3]);
+        if(!small || pass) break;
+        /* Small culled slivers that the unculled header draws: the PVR's small-polygon cull. */
+        printf("Native far direct: FPU_CULL_VAL 0x%08lx culls slivers under culled headers; set to 0 (render only)\n",(unsigned long)cull_val);
+        PVR_SET(PVR_OBJECT_CLIP,0);
+    }
+    pvr_mem_free(txr);
+}
+#endif
+#endif
+#if NM_WORLD_SPANS
+/* ---- World spans (include/world_spans.h, make NATIVE_WORLD_SPANS=1) ----------------------------------------------
+ * Render only. A cell instance of the window whose mesh the course's DNWS file holds is no batch: sq_prepare_source
+ * hands it here with today's instance decision (kept, proven inside the screen planes) and its spans are decided at
+ * once (sq_ws_take), on the span records alone:
+ *   level of detail: a group is walked when its face group's bounds are in the view (sq_ws_box: today's path walks
+ *     it by nm_bounds_planes_classify, which differs for a box within rounding of a screen plane, nearer than the
+ *     near plane or beyond the sky) and takes its level from sq_lod_select, the same function and state; its
+ *     level's spans are listed (whole when the guard view holds the group, else clipped);
+ *   the cone: (apex - eye).axis >= cutoff |apex - eye| says every triangle of the span shows its back: skipped
+ *     (what the PVR would cull anyway, so the picture does not depend on it);
+ *   bounds (sq_ws_box, a cluster's): outside the view: skipped; inside the guard view, beyond the near plane and
+ *     nearer than the sky: whole (the far direct span writer); else the clip path (near plane, sky distance, guard
+ *     box).
+ * The list callbacks (sq_ws_submit, before the world's objects) write the listed spans in order, a header where it
+ * changes. Unlike the far blocks the cells are the picture: a span that does not fit the frame's TA budget fails
+ * the frame as every other world face does.
+ * Not here: inspection views (the spans are drawn as in a race), NATIVE_FENCE_SWEEP (a build error). */
+#if SQ_SWEEPS
+#error "NATIVE_WORLD_SPANS=1 does not draw fence sweeps (NATIVE_FENCE_SWEEP=1)"
+#endif
+#define SQ_WS_WHOLE 0x01000000u
+#define SQ_WS_SPAN 0x00ffffffu
+/* make NATIVE_WORLD_SPANS_DEBUG=bits (diagnosis on hardware, build/nr/ws/W2.md): 1 no PVR culling under the spans'
+ * headers, 2 the cones are not read, 4 every span through the clip path, 8 whole spans by the C writer. */
+#ifndef NM_WS_DEBUG
+#define NM_WS_DEBUG 0
+#endif
+/* Per header record, two cache lines the list callback reads where the header changes (W2: a cache line fetched
+ * costs about 0.5 us on the console; the header, its class, its mapping and its run number were five of them):
+ * the class's header with the record's culling; the mapping (depth factor: the class's times the layer's, written
+ * at attach and by sq_ws_depths when the road class moves; u, v origin and scale); its PVR header among the
+ * distinct ones (a layer changes the mapping only). */
+typedef struct {
+    pvr_poly_hdr_t header;
+    nm_fd_mapping_t map;
+    uint32_t pvr;
+    uint32_t zero[2];
+} sq_ws_header_t;
+_Static_assert(sizeof(sq_ws_header_t)==64,"two cache lines");
+static sq_ws_header_t *sq_ws_headers;
+static const nm_sq_class_t **sq_ws_classes;  /* per header record: its class (attach, sq_ws_depths) */
+static nm_fd_mapping_t sq_ws_live_map;       /* a live specular span's mapping while it is written */
+/* Host tools: the binding a live span is drawn with this frame (UINT_MAX: the strips' own). */
+#ifndef SQ_WS_BINDING
+#define SQ_WS_BINDING(binding) ((void)0)
+#endif
+/* This frame, per list: what the list callback needs of a listed span, copied from its record while the decisions
+ * have it in the cache (the callback then reads the list in order instead of a cold record a span). */
+typedef struct {
+    uint32_t span;                           /* its record | SQ_WS_WHOLE */
+    uint32_t offset;
+    uint16_t header, vertices, strips, flags;
+} sq_ws_entry_t;
+static sq_ws_entry_t *sq_ws_draw[2];
+static unsigned sq_ws_draw_capacity[2];
+static const unsigned sq_ws_lists[2]={0,1};
+static struct {
+    int set, cones, screen, mirrored;
+    unsigned count[2], vertices[2];          /* listed spans; their TA vertices at worst (sq_ws_worst) */
+    alignas(32) uint32_t matrix[12];
+    float eye[3];
+    nm_fd_view_t view;
+    /* sq_ws_box: per side plane (screen left, right, top, bottom, then the guard box's) the absolute x, y, z
+     * coefficients of its plane in world space; the same of the depth row; the rounding slack a unit of |centre| */
+    alignas(32) float box_row[3][4];  /* the projection's x, y and depth rows */
+    float box_side[8][4],box_depth[4]; /* |n x|, |n y|, |n z| and the rounding slack a unit of |centre| */
+    float box_slack[2];               /* the constant slack: sides, depth */
+    nm_instance_t instance;
+    nm_view_t instance_view;
+} sq_ws_frame;
+static struct {
+    uint32_t frames, max_vertices, max_headers, foreign, uncones, mirrored;
+    uint64_t cells, visited, cone, outside, whole, clipped, vertices, clip_vertices, headers, groups, group_spans;
+    uint64_t clip_strips, clip_whole, clip_out, clip_cut, clip_tested, bounds; /* the clip path's strips; bounds tests */
+} sq_ws_stats;
+static unsigned sq_ws_now_vertices,sq_ws_now_headers,sq_ws_now_clip;
+static void sq_ws_report(void) {
+    if(!sq_ws_stats.frames) return;
+    const unsigned long frames=sq_ws_stats.frames;
+    printf("Native world spans: %lu frames, cells avg %lu, spans visited avg %lu (skipped by cone %lu, outside %lu; whole %lu, clip path %lu), "
+        "level-of-detail groups walked avg %lu, TA vertices avg %lu max %lu (clip path avg %lu), headers avg %lu max %lu; "
+        "bounds tests avg %lu; clip path strips avg %lu (whole %lu, outside %lu), triangles clipped avg %lu; "
+        "frames without cones %lu, mirrored %lu, cells of another camera %lu\n",
+        frames,(unsigned long)(sq_ws_stats.cells/frames),(unsigned long)(sq_ws_stats.visited/frames),(unsigned long)(sq_ws_stats.cone/frames),
+        (unsigned long)(sq_ws_stats.outside/frames),(unsigned long)(sq_ws_stats.whole/frames),(unsigned long)(sq_ws_stats.clipped/frames),
+        (unsigned long)(sq_ws_stats.groups/frames),(unsigned long)(sq_ws_stats.vertices/frames),(unsigned long)sq_ws_stats.max_vertices,
+        (unsigned long)(sq_ws_stats.clip_vertices/frames),(unsigned long)(sq_ws_stats.headers/frames),(unsigned long)sq_ws_stats.max_headers,
+        (unsigned long)(sq_ws_stats.bounds/frames),(unsigned long)(sq_ws_stats.clip_strips/frames),(unsigned long)(sq_ws_stats.clip_whole/frames),
+        (unsigned long)(sq_ws_stats.clip_out/frames),(unsigned long)(sq_ws_stats.clip_cut/frames),
+        (unsigned long)sq_ws_stats.uncones,(unsigned long)sq_ws_stats.mirrored,(unsigned long)sq_ws_stats.foreign);
+    nm_memset(&sq_ws_stats,0,sizeof(sq_ws_stats));
+}
+static void sq_ws_release(void) {
+    sq_ws_report();
+    free(sq_ws_headers); free(sq_ws_classes); free(sq_ws_draw[0]); free(sq_ws_draw[1]);
+    sq_ws_headers=NULL; sq_ws_classes=NULL; sq_ws_draw[0]=sq_ws_draw[1]=NULL; sq_ws=NULL;
+    nm_memset(&sq_ws_frame,0,sizeof(sq_ws_frame));
+}
+/* Every header record's depth factor: its class's (the road class's follows the camera: sq_road_depth_set, a rare
+ * event) times its layer's. At attach and when the road class moves. */
+static void sq_ws_depths(void) {
+    if(!sq_ws || !sq_ws_headers) return;
+    for(unsigned h=0;h<sq_ws->headers;++h) {
+        const unsigned layer=sq_ws->header[h].layer;
+        const float depth=sq_ws_classes[h]->depth;
+        sq_ws_headers[h].map.depth=layer ? depth*draw_layer_scale[layer] : depth;
+    }
+}
+/* The world's attach, after its emission records and before its stream records (which leave the file's meshes out):
+ * the file against this world (meshes, faces, vertices, bindings, groups), the header records, the strips' colours.
+ * 0: the file does not fit this world; the load fails (the scene sized the world's frame bound without its cells). */
+static int sq_ws_attach(const nm_pack_t *world) {
+    nm_ws_pack_t *const pack=sq_ws_pending;
+    sq_ws_pending=NULL; /* one attach a file: a later attach without nm_render_world_spans draws no spans */
+    sq_ws_release();
+    if(!pack) return 1;
+    const nm_sq_bind_t *const records=sq_emit_records[1];
+    const nm_header_t *const original=world->data;
+    if(!pack->storage || pack->attached || !records || !world_draw.materials) return 0;
+    if(pack->pack_meshes!=original->meshes || pack->pack_faces!=original->faces || pack->pack_vertices!=original->vertices) {
+        printf("Native world spans: the file is of another world pack (%u meshes, %u faces, %u vertices)\n",pack->pack_meshes,pack->pack_faces,pack->pack_vertices);
+        return 0;
+    }
+    const unsigned count=world_draw.materials->count;
+    const unsigned lods=nm_pack_lod_count(world);
+    unsigned capacity[2]={0,0};
+    for(unsigned c=0;c<pack->cells;++c) {
+        const nm_ws_cell_t *const cell=pack->cell+c;
+        const nm_mesh_t *const mesh=world->meshes+cell->mesh;
+        const unsigned lod_here=lods ? mesh->padding[4]>>16 : 0u;
+        if(mesh->vertex_first!=cell->vertex_first || mesh->face_count!=cell->faces || (sq_clock_meshes && sq_clock_meshes[cell->mesh]) || mesh->mode>1) {
+            printf("Native world spans: cell mesh %u is not this world's (faces %u, file %u)\n",cell->mesh,(unsigned)mesh->face_count,cell->faces);
+            return 0;
+        }
+        /* Live specular faces: the file's live spans are this world's live faces, each of them (a front span a face). */
+        unsigned live=0;
+        for(unsigned k=0;k<(unsigned)cell->op_spans+cell->pt_spans;++k) {
+            const nm_ws_span_t *const span=pack->span+cell->span_first+k;
+            if(!(span->flags&NM_WS_LIVE)) continue;
+            const nm_face_t *const face=span->live.face<mesh->face_count ? world->faces+mesh->face_first+span->live.face : NULL;
+            if(!face || !sq_baked_faces || !sq_live_material(world->materials+face->material,mesh->mode) ||
+               (span->live.side && !(face->attribute&(1u<<17)))) { printf("Native world spans: span %u of mesh %u is no live face's\n",cell->span_first+k,cell->mesh); return 0; }
+            live+=!span->live.side;
+        }
+        if(live!=(sq_live_meshes ? sq_live_meshes[cell->mesh].count : 0u)) {
+            printf("Native world spans: mesh %u has %u live faces, the file %u\n",cell->mesh,sq_live_meshes ? (unsigned)sq_live_meshes[cell->mesh].count : 0u,live);
+            return 0;
+        }
+        capacity[0]+=cell->op_spans; capacity[1]+=cell->pt_spans;
+        /* Every group of the mesh with a face is in the file (a group it leaves out would never be drawn). */
+        unsigned at=0;
+        for(unsigned g=0;g<lod_here;++g) {
+            const nm_sq_lod_t *const lod=sq_lod_groups+(mesh->padding[4]&0xffffu)+g;
+            const unsigned faces=(unsigned)lod->count[0]+lod->count[1]+lod->count[2];
+            const nm_ws_lod_t *const record=at<cell->lod_count && pack->lod[cell->lod_first+at].group==g ? pack->lod+cell->lod_first+at : NULL;
+            if(!record!=!faces) { printf("Native world spans: level-of-detail group %u of mesh %u differs\n",g,cell->mesh); return 0; }
+            if(!record) continue;
+            ++at;
+            unsigned most[2]={0,0};
+            for(unsigned level=0;level<3;++level) {
+                if(!lod->count[level]!=!(record->count[level][0]+record->count[level][1])) { printf("Native world spans: level %u of group %u of mesh %u differs\n",level,g,cell->mesh); return 0; }
+                for(unsigned list=0;list<2;++list) if(record->count[level][list]>most[list]) most[list]=record->count[level][list];
+            }
+            capacity[0]+=most[0]; capacity[1]+=most[1];
+        }
+        if(at!=cell->lod_count) { printf("Native world spans: mesh %u has other level-of-detail groups\n",cell->mesh); return 0; }
+    }
+    for(unsigned h=0;h<pack->headers;++h) {
+        const unsigned binding=pack->header[h].binding;
+        if(binding>=count || !records[binding].group->header->cmd) { printf("Native world spans: header %u binding %u not resident\n",h,binding); return 0; }
+    }
+    /* Every strip of a span has its header's class (its u, v words are that mapping's) and list. */
+    for(unsigned k=0;k<pack->spans;++k) {
+        const nm_ws_span_t *const span=pack->span+k;
+        const nm_sq_class_t *const group=records[pack->header[span->header].binding].group;
+        uint32_t offset=span->offset;
+        for(unsigned n=0;n<span->strips;++n) {
+            const nm_fd_strip_t *const strip=(const nm_fd_strip_t *)(const void *)(pack->stream+offset);
+            if(strip->binding>=count || records[strip->binding].group!=group) {
+                printf("Native world spans: span %u strip binding %u of another class than header %u\n",k,strip->binding,span->header);
+                return 0;
+            }
+            offset+=nm_ws_strip_bytes(pack,strip->count);
+        }
+    }
+    if(pack->flags&NM_FD_INDEXED) {
+        _Static_assert(sizeof(nm_vertex_t)==sizeof(nm_fd_vertex_t) && offsetof(nm_vertex_t,u)==offsetof(nm_fd_vertex_t,u),
+            "world spans indexed vertices are the world pack's");
+        /* every span's indices inside its cell's mesh */
+        for(unsigned k=0;k<pack->spans;++k) {
+            const nm_ws_span_t *const span=pack->span+k;
+            const unsigned vertices=world->meshes[pack->cell[span->flags>>NM_WS_CELL_SHIFT].mesh].vertex_count;
+            uint32_t offset=span->offset;
+            for(unsigned n=0;n<span->strips;++n) {
+                const nm_fd_strip_t *const strip=(const nm_fd_strip_t *)(const void *)(pack->stream+offset);
+                const uint16_t *const index=(const uint16_t *)(const void *)(strip+1);
+                for(unsigned v=0;v<strip->count;++v) if(index[v]>=vertices) { printf("Native world spans: span %u index out of its mesh\n",k); return 0; }
+                offset+=nm_ws_strip_bytes(pack,strip->count);
+            }
+        }
+    }
+    sq_ws_headers=nm_heap_alloc("world spans headers",32,pack->headers*sizeof(*sq_ws_headers));
+    sq_ws_classes=nm_heap_alloc("world spans classes",32,pack->headers*sizeof(*sq_ws_classes));
+    for(unsigned list=0;list<2;++list) {
+        sq_ws_draw_capacity[list]=capacity[list];
+        sq_ws_draw[list]=nm_heap_alloc(list ? "world spans punch-through list" : "world spans opaque list",32,(capacity[list]+1u)*sizeof(sq_ws_entry_t));
+    }
+    if(!sq_ws_headers || !sq_ws_classes || !sq_ws_draw[0] || !sq_ws_draw[1]) { sq_ws_release(); return 0; }
+    unsigned distinct=0;
+    for(unsigned h=0;h<pack->headers;++h) {
+        const nm_sq_class_t *const group=records[pack->header[h].binding].group;
+        sq_ws_classes[h]=group;
+        nm_memset(sq_ws_headers+h,0,sizeof(sq_ws_headers[h]));
+        sq_ws_headers[h].header=*group->header;
+        sq_ws_headers[h].map=(nm_fd_mapping_t){0,{group->origin[0],group->origin[1]},{group->scale[0],group->scale[1]}};
+        sq_ws_headers[h].header.mode1=(sq_ws_headers[h].header.mode1&~(UINT32_C(3)<<27))|
+            ((uint32_t)(pack->header[h].cull ? PVR_CULLING_CCW : PVR_CULLING_NONE)<<27);
+        /* the file's headers are sorted: a class's records are neighbours */
+        const int same=h && sq_ws_classes[h-1u]==group && pack->header[h-1u].cull==pack->header[h].cull && pack->header[h-1u].list==pack->header[h].list;
+        sq_ws_headers[h].pvr=same ? sq_ws_headers[h-1u].pvr : distinct++;
+    }
+    sq_ws=pack;
+    sq_ws_depths();
+    for(uint32_t offset=0;offset<pack->stream_bytes;) {
+        nm_fd_strip_t *const strip=(nm_fd_strip_t *)(void *)(pack->stream+offset);
+        if(strip->binding>=count) { sq_ws_release(); return 0; }
+        strip->argb=records[strip->binding].argb;
+        offset+=nm_ws_strip_bytes(pack,strip->count);
+    }
+    pack->attached=1;
+    sq_ws=pack;
+    printf("Native world spans: course %u, %u cell meshes, %u headers (%u of the PVR), %u spans, %u level-of-detail groups, %u strips, "
+        "%u vertices (%s); lists of %u and %u spans (render only)\n",pack->slot,pack->cells,pack->headers,distinct,pack->spans,pack->lods,
+        pack->strips,pack->vertices,pack->flags&NM_FD_INDEXED ? "the world pack's, indexed" : "linear",capacity[0],capacity[1]);
+    return 1;
+}
+static void sq_ws_begin(void) {
+    sq_ws_frame.set=0;
+    sq_ws_frame.count[0]=sq_ws_frame.count[1]=0; sq_ws_frame.vertices[0]=sq_ws_frame.vertices[1]=0;
+}
+/* The frame's camera, from its first cell (every cell instance copies the scene's): the far direct view (projection,
+ * guard box, sky distance), the screen planes and the guard planes of today's classification, the eye. */
+static __attribute__((noinline)) void sq_ws_camera(const nm_pack_t *pack,const nm_instance_t *inst,const nm_view_t *view) {
+    (void)pack;
+    sq_ws_frame.set=1;
+    sq_ws_frame.instance=*inst; sq_ws_frame.instance_view=*view;
+    for(unsigned i=0;i<12;++i) sq_ws_frame.matrix[i]=sq_word(inst->matrix+i);
+    const float *const m=inst->matrix;
+    nm_fd_view_t *const out=&sq_ws_frame.view;
+    const float fx=(640.0f/496.0f)*ENJ_XSCALE,fy=480.0f/384.0f;
+    nm_copy_words(out->m,inst->matrix,sizeof(out->m));
+    out->sx=inst->focus[0]*fx; out->sy=inst->focus[1]*fy;
+    out->cx=view->center[0]*fx; out->cy=view->center[1]*fy;
+    out->near_z=view->near_z; out->far_z=(0.5f/NM_SKY_DEPTH-1.0f)/1.0625f; /* sq_stream_far's: nearer than the sky */
+    /* The whole screen: the guard view, as the stream path. A sub-viewport: exact clipping at its bounds. */
+    sq_ws_frame.screen=sq_view_is_screen(view);
+    const float band=sq_ws_frame.screen ? SQ_GUARD_BAND : 0.0f;
+    out->guard[0]=(view->bounds[0]-band)*fx; out->guard[1]=(view->bounds[1]+band)*fx;
+    out->guard[2]=(view->bounds[2]-band)*fy; out->guard[3]=(view->bounds[3]+band)*fy;
+    out->screen[0]=view->bounds[0]*fx; out->screen[1]=view->bounds[1]*fx;
+    out->screen[2]=view->bounds[2]*fy; out->screen[3]=view->bounds[3]*fy;
+    nm_fd_view_project(out);
+    /* sq_ws_box's planes, from the projection: a side of the screen or the guard box at TA coordinate s is
+     * +-(row - s * depth row) >= 0 (row: the projection's x or y row). */
+    {
+        const float *const P=out->project;
+        /* d is a sum of four products and a difference: its rounding stays below 4 epsilon of the terms' sizes,
+         * |n|.(|c|, 2) <= most(|n x, y, z|) (|cx| + |cy| + |cz|) + 2 |n w| */
+        float most[4]={0,0,0,0};
+        for(unsigned k=0;k<8;++k) {
+            const float side=(k<4 ? out->screen : out->guard)[k&3u];
+            const unsigned row=(k&2u) ? 1u : 0u;
+            for(unsigned j=0;j<4;++j) {
+                const float c=fabsf(P[4u*j+row])+fabsf(side*P[4u*j+2u]);
+                if(j<3) sq_ws_frame.box_side[k][j]=fabsf(P[4u*j+row]-side*P[4u*j+2u]);
+                if(c>most[j<3 ? 0 : 1]) most[j<3 ? 0 : 1]=c;
+            }
+        }
+        for(unsigned j=0;j<4;++j) {
+            const float c=fabsf(P[4u*j+2u]);
+            if(j<3) sq_ws_frame.box_depth[j]=c;
+            if(c>most[j<3 ? 2 : 3]) most[j<3 ? 2 : 3]=c;
+            for(unsigned r=0;r<3;++r) sq_ws_frame.box_row[r][j]=P[4u*j+r];
+        }
+        for(unsigned k=0;k<8;++k) sq_ws_frame.box_side[k][3]=4.0f*FLT_EPSILON*most[0];
+        sq_ws_frame.box_depth[3]=4.0f*FLT_EPSILON*most[2];
+        sq_ws_frame.box_slack[0]=8.0f*FLT_EPSILON*most[1]; sq_ws_frame.box_slack[1]=8.0f*FLT_EPSILON*most[3];
+    }
+    /* The eye in world space, -R^T t, for a rotation: the cones are only read then. A mirrored view would cull the
+     * fronts: such a frame's headers go out without culling. */
+    float gamma=0;
+    for(unsigned i=0;i<3;++i) {
+        for(unsigned j=i;j<3;++j) {
+            const float g=m[3*i]*m[3*j]+m[3*i+1]*m[3*j+1]+m[3*i+2]*m[3*j+2];
+            gamma+=i==j ? fabsf(g-1.0f) : 2*fabsf(g);
+        }
+        sq_ws_frame.eye[i]=-(m[3*i]*m[9]+m[3*i+1]*m[10]+m[3*i+2]*m[11]);
+    }
+    const float det=m[0]*(m[4]*m[8]-m[5]*m[7])-m[3]*(m[1]*m[8]-m[2]*m[7])+m[6]*(m[1]*m[5]-m[2]*m[4]);
+    sq_ws_frame.cones=gamma<=1e-4f;
+    sq_ws_frame.mirrored=!(det>0);
+#ifdef __DREAMCAST__
+    if(__builtin_expect(!sq_fd_hardware_checked,0)) sq_fd_hardware_check(); /* the culled headers on this PVR (FPU_CULL_VAL) */
+#endif
+    ++sq_ws_stats.frames; sq_ws_stats.uncones+=!sq_ws_frame.cones; sq_ws_stats.mirrored+=sq_ws_frame.mirrored;
+}
+/* A span's bounds nearer than the sky (sq_stream_far on its box). */
+static inline int sq_ws_near_sky(const float *m,const float bounds[6]) {
+    float z=m[11];
+    for(unsigned a=0;a<3;++a) {
+        const float low=m[2+3*a]*bounds[a],high=m[2+3*a]*bounds[a+3];
+        z+=low>high ? low : high;
+    }
+    return nm_float_negative(z*1.0625f+1.0f-0.5f/NM_SKY_DEPTH);
+}
+/* 0 not drawn, 1 the clip path, 2 whole: a box (min x, y, z, max x, y, z in world space) against the view. W2: the
+ * lean form of nm_bounds_planes_classify for the spans (render only; the exact one cost 3 us a box on the console).
+ * With the box's centre c and half size h, both doubled, a plane n.(p, 1) >= 0 has d = n.(c, 2) at the centre and
+ * reaches r = |n|.h around it: the box lies beyond the plane when d < -r and within it when d >= r. d of every plane
+ * comes from the centre's projection (x', y', depth: the whole path's 4x4), r from the frame's |n| (sq_ws_camera);
+ * r is widened by the rounding of d, so a box is called outside or within only when it is.
+ *   0: beyond a side of the screen, wholly nearer than the near plane or beyond the sky distance;
+ *   2: within the guard box, the near plane and the sky distance (the strip writer needs no clipping);
+ *   1: else.
+ * sides 0: a box of a cell that lies inside the screen planes; only the depths are tested. */
+/* A four-term dot product: one FIPR on the console. */
+#ifdef __DREAMCAST__
+#define SQ_WS_DOT(a,x,y,z,w) shz_dot8f((a)[0],(a)[1],(a)[2],(a)[3],(x),(y),(z),(w))
+#else
+#define SQ_WS_DOT(a,x,y,z,w) ((a)[0]*(x)+(a)[1]*(y)+(a)[2]*(z)+(a)[3]*(w))
+#endif
+static inline unsigned sq_ws_box(const float b[6],int sides) {
+    const nm_fd_view_t *const view=&sq_ws_frame.view;
+    const float cx=b[0]+b[3],cy=b[1]+b[4],cz=b[2]+b[5],hx=b[3]-b[0],hy=b[4]-b[1],hz=b[5]-b[2];
+    const float size=fabsf(cx)+fabsf(cy)+fabsf(cz);
+    const float Z=SQ_WS_DOT(sq_ws_frame.box_row[2],cx,cy,cz,2.0f);
+    const float rz=SQ_WS_DOT(sq_ws_frame.box_depth,hx,hy,hz,size)+sq_ws_frame.box_slack[1];
+    const float near2=2.0f*view->near_z,far2=2.0f*view->far_z;
+    ++sq_ws_stats.bounds;
+    if(Z+rz<near2 || Z-rz>far2) return 0;
+    const unsigned whole=Z-rz>=near2 && Z+rz<=far2;
+    if(!sides) return whole ? 2u : 1u;
+    const float X=SQ_WS_DOT(sq_ws_frame.box_row[0],cx,cy,cz,2.0f),Y=SQ_WS_DOT(sq_ws_frame.box_row[1],cx,cy,cz,2.0f);
+    const float slack=sq_ws_frame.box_slack[0];
+    unsigned inside=1;
+    for(unsigned k=0;k<4;++k) {
+        const float at=(k&2u) ? Y : X,edge=view->screen[k]*Z;
+        const float d=(k&1u) ? edge-at : at-edge;
+        const float r=SQ_WS_DOT(sq_ws_frame.box_side[k],hx,hy,hz,size)+slack;
+        if(d<-r) return 0;
+        if(d<r) inside=0;
+    }
+    if(!whole) return 1;
+    if(inside) return 2; /* the guard box holds the screen */
+    for(unsigned k=0;k<4;++k) {
+        const float at=(k&2u) ? Y : X,edge=view->guard[k]*Z;
+        const float d=(k&1u) ? edge-at : at-edge;
+        const float r=SQ_WS_DOT(sq_ws_frame.box_side[4u+k],hx,hy,hz,size)+slack;
+        if(d<r) return 1;
+    }
+    return 2;
+}
+/* The TA vertices a span writes at most: whole, its own; on the clip path nine a triangle (a triangle cut by the
+ * six planes gains a corner a plane; a strip written whole has fewer). */
+static inline unsigned sq_ws_worst(unsigned vertices,unsigned strips,unsigned whole) {
+    return whole ? vertices : 9u*(vertices-2u*strips);
+}
+static inline void sq_ws_list(unsigned list,const nm_ws_span_t *span,unsigned state) {
+    if(NM_WS_DEBUG&4) state=1;
+    sq_ws_draw[list][sq_ws_frame.count[list]++]=(sq_ws_entry_t){(uint32_t)(span-sq_ws->span)|(state==2 ? SQ_WS_WHOLE : 0u),
+        span->offset,span->header,span->vertices,span->strips,span->flags};
+    sq_ws_frame.vertices[list]+=sq_ws_worst(span->vertices,span->strips,state==2);
+}
+/* One kept cell instance: its spans of this frame, listed. bounds: sq_prepare_source's class of the mesh (1 across a
+ * screen plane, 2 inside them all). */
+static __attribute__((noinline)) void sq_ws_take(const nm_pack_t *world,const nm_instance_t *inst,int bounds,const nm_view_t *view) {
+    const nm_ws_pack_t *const pack=sq_ws;
+    if(!sq_ws_frame.set) sq_ws_camera(world,inst,view);
+    else {
+        uint32_t differ=0;
+        for(unsigned i=0;i<12;++i) differ|=sq_word(inst->matrix+i)^sq_ws_frame.matrix[i];
+        if(differ || memcmp(view,&sq_ws_frame.instance_view,sizeof(*view)) || memcmp(inst->focus,sq_ws_frame.instance.focus,sizeof(inst->focus))) {
+            if(!sq_ws_stats.foreign++) puts("Native world spans: a cell instance with another camera than the frame's first is not drawn");
+            return;
+        }
+    }
+    const nm_ws_cell_t *const cell=pack->cell+pack->mesh_cell[inst->mesh];
+    const nm_mesh_t *const mesh=world->meshes+inst->mesh;
+    const int proven=bounds==2;
+    const int cones=sq_ws_frame.cones && !sq_ws_frame.mirrored && !(NM_WS_DEBUG&2);
+    const float ex=sq_ws_frame.eye[0],ey=sq_ws_frame.eye[1],ez=sq_ws_frame.eye[2];
+    /* A cell inside the screen planes and nearer than the sky: every span whole, only the cones are read. */
+    const int whole=proven && sq_ws_near_sky(inst->matrix,mesh->bounds);
+    unsigned visited=0,by_cone=0,outside=0,drawn=0,clipped=0;
+    const nm_ws_span_t *span=pack->span+cell->span_first;
+    const nm_ws_cluster_t *bounds_now=pack->cluster+cell->cluster_first-1;
+    for(unsigned list=0;list<2;++list) {
+        const unsigned count=list ? cell->pt_spans : cell->op_spans;
+        unsigned known=0,cluster=0; /* the state of the cluster's bounds, once a span of it needs it */
+        for(unsigned k=0;k<count;++k,++span) {
+            ++visited;
+            __builtin_prefetch(span+3); /* a record is a cache line */
+            if(!(span->flags&NM_WS_SAME)) { known=0; ++bounds_now; }
+            if((span->flags&NM_WS_CONE) && cones) {
+                /* v.a > 0 and (v.a)^2 >= (c |a| |v|)^2, a and c in the file's units of 1/32767 (the factor cancels) */
+                const float vx=span->apex[0]-ex,vy=span->apex[1]-ey,vz=span->apex[2]-ez;
+                const float ax=(float)span->axis[0],ay=(float)span->axis[1],az=(float)span->axis[2];
+                const float along=vx*ax+vy*ay+vz*az;
+                if(along>0) {
+                    const float c=(float)span->cutoff*(1.0f/32767.0f);
+                    if(along*along>=c*c*(ax*ax+ay*ay+az*az)*(vx*vx+vy*vy+vz*vz)) { ++by_cone; continue; }
+                }
+            }
+            if(!known) { cluster=whole ? 2u : sq_ws_box(bounds_now->bounds,!proven); known=1; }
+            const unsigned state=cluster;
+            if(!state) { ++outside; continue; }
+            sq_ws_list(list,span,state);
+            ++drawn; clipped+=state==1;
+        }
+    }
+    /* Level of detail: today's walk (sq_stream_batch_prepare) on the groups the file holds. */
+    if(cell->lod_count) {
+        const unsigned lod_first=mesh->padding[4]&0xffffu,group_first=mesh->padding[0];
+        const float row[4]={inst->matrix[2],inst->matrix[5],inst->matrix[8],inst->matrix[11]};
+        const float scale=NM_LOD_REFERENCE_FOCUS/inst->focus[1];
+        unsigned walked=0,listed=0;
+        for(unsigned g=0;g<cell->lod_count;++g) {
+            const nm_ws_lod_t *const lod=pack->lod+cell->lod_first+g;
+            const float *const group_bounds=nm_pack_group_bounds(world,group_first+sq_lod_groups[lod_first+lod->group].bounds);
+            const unsigned state=whole ? 2u : sq_ws_box(group_bounds,!proven);
+            if(!state) continue; /* outside the view: no shape, and the level stays */
+            const unsigned level=sq_lod_select(lod_first+lod->group,row,scale);
+            unsigned at=lod->span_first;
+            for(unsigned n=0;n<level;++n) at+=lod->count[n][0]+lod->count[n][1];
+            ++walked;
+            for(unsigned list=0;list<2;++list) for(unsigned k=0;k<lod->count[level][list];++k,++at) {
+                sq_ws_list(list,pack->span+at,state);
+                ++listed; clipped+=state==1;
+            }
+        }
+        sq_ws_stats.groups+=walked; sq_ws_stats.group_spans+=listed; drawn+=listed;
+    }
+    ++sq_ws_stats.cells; sq_ws_stats.visited+=visited; sq_ws_stats.cone+=by_cone; sq_ws_stats.outside+=outside;
+    sq_ws_stats.whole+=drawn-clipped; sq_ws_stats.clipped+=clipped;
+}
+/* TA blocks the punch-through spans of this frame may write: the far direct path leaves them room. */
+static inline unsigned sq_ws_later_blocks(void) { return sq_ws ? sq_ws_frame.vertices[1]+sq_ws_frame.count[1] : 0u; }
+/* One list's spans of the frame. */
+static void sq_ws_submit(void *data) {
+    const unsigned pt=*(const unsigned *)data;
+    if(sq_failed || !sq_ws || !sq_ws_frame.set) return;
+    NM_FT_BEGIN(ft_ws);
+    const nm_ws_pack_t *const pack=sq_ws;
+    const nm_fd_view_t *const view=&sq_ws_frame.view;
+    const sq_ws_entry_t *entry=sq_ws_draw[pt],*const end=entry+sq_ws_frame.count[pt];
+    unsigned previous=UINT_MAX,previous_pvr=UINT_MAX; /* previous UINT_MAX - 1: a live span's header is in force */
+    const nm_sq_class_t *live_group=NULL;
+    unsigned live_key=0;
+    const nm_fd_mapping_t *map=&sq_ws_headers->map;
+    const uint32_t cull_mask=sq_ws_frame.mirrored || (NM_WS_DEBUG&1) ? ~(UINT32_C(3)<<27) : ~UINT32_C(0);
+#ifdef __DREAMCAST__
+    int xmtrx_lost=1;          /* XMTRX holds view->project once loaded */
+#endif
+    if(!draw_header_count) sq_ta_vertices=0;
+    for(;entry!=end;++entry) {
+        const unsigned whole=entry->span&SQ_WS_WHOLE;
+        const unsigned header_index=entry->header;
+        const unsigned live_span=entry->flags&NM_WS_LIVE;
+        const unsigned span_vertices=entry->vertices,span_strips=entry->strips;
+        /* while this span is written: the next one's first strip and, where it changes the header, its record */
+        if(end-entry>1) {
+            __builtin_prefetch(pack->stream+entry[1].offset);
+            if(entry[1].header!=header_index) { __builtin_prefetch(sq_ws_headers+entry[1].header); __builtin_prefetch(&sq_ws_headers[entry[1].header].map); }
+        }
+        const sq_ws_header_t *const record=sq_ws_headers+header_index;
+        const unsigned changed=live_span ? 1u : header_index==previous ? 0u : record->pvr!=previous_pvr;
+        const unsigned worst=sq_ws_worst(span_vertices,span_strips,whole);
+        if(draw_count+worst>NM_DRAW_TRIANGLES || !draw_ta_fits(SQ_TA_UNITS(worst),draw_header_count+changed)) {
+            printf("FAIL world spans TA capacity triangles=%u vertices=%u headers=%u list=%u\n",draw_count,sq_ta_vertices,draw_header_count,pt);
+            sq_failed=1; break;
+        }
+        if(!live_span && header_index!=previous) {
+            if(changed) {
+                /* (the store queue is write only: the header is complete before it goes there. W1 masked mode1 in
+                 * place, which reads the queue: on the console the opaque spans' ISP word was whatever that read
+                 * gave, and nothing of them was seen; the host reads back what it wrote) */
+                pvr_poly_hdr_t words=record->header;
+                words.mode1&=cull_mask;
+                pvr_poly_hdr_t *const header=pvr_dr_target();
+                *header=words;
+                pvr_dr_commit(header);
+                ++draw_header_count; ++sq_ws_now_headers;
+                previous_pvr=record->pvr;
+            }
+            previous=header_index;
+            map=&record->map; /* depth factor and UV mapping (sq_ws_depths) */
+        }
+        const nm_fd_strip_t *strip=(const nm_fd_strip_t *)(const void *)(pack->stream+entry->offset);
+        const nm_fd_vertex_t *const base=pack->flags&NM_FD_INDEXED ?
+            (const nm_fd_vertex_t *)(const void *)(world_draw.pack->vertices+pack->cell[entry->flags>>NM_WS_CELL_SHIFT].vertex_first) : NULL;
+        SQ_WS_BINDING(UINT_MAX);
+        if(__builtin_expect(live_span,0)) {
+            const nm_ws_span_t *const span=pack->span+(entry->span&SQ_WS_SPAN);
+            /* One side of a live specular face: this frame's binding (sq_live_update wrote the baked bindings before
+             * the frame's batches): its class's header with the span's culling, its mapping with the span's layer,
+             * its colour in the span's strips. */
+            const nm_ws_cell_t *const cell=pack->cell+(span->flags>>NM_WS_CELL_SHIFT);
+            const nm_baked_face_t baked=sq_baked_faces[world_draw.pack->meshes[cell->mesh].face_first+span->live.face];
+            const unsigned binding=span->live.side ? baked.back : baked.front;
+            if(binding==UINT16_MAX) continue; /* (a face without that side this frame) */
+            const nm_sq_bind_t *const record=sq_emit_records[1]+binding;
+            const nm_sq_class_t *const group=record->group;
+            const unsigned layer=pack->header[header_index].layer,cull=pack->header[header_index].cull && !sq_ws_frame.mirrored;
+            /* The header again only when the class, the culling or the layer differs from the live span before
+             * (a material's live faces are neighbours in the file, and mostly take one binding class). */
+            if(previous!=UINT_MAX-1u || group!=live_group || (cull|layer<<1)!=live_key) {
+                if(previous!=UINT_MAX-1u || group!=live_group || ((cull^live_key)&1u)) {
+                    pvr_poly_hdr_t words=*group->header; /* complete before the store queue, which is write only */
+                    words.mode1=(words.mode1&~(UINT32_C(3)<<27))|((uint32_t)(cull ? PVR_CULLING_CCW : PVR_CULLING_NONE)<<27);
+                    pvr_poly_hdr_t *const header=pvr_dr_target();
+                    *header=words;
+                    pvr_dr_commit(header);
+                    ++draw_header_count; ++sq_ws_now_headers;
+                }
+                live_group=group; live_key=cull|layer<<1;
+                previous=UINT_MAX-1u; previous_pvr=UINT_MAX; /* the next file header writes its own */
+                sq_ws_live_map=(nm_fd_mapping_t){layer ? group->depth*draw_layer_scale[layer] : group->depth,
+                    {group->origin[0],group->origin[1]},{group->scale[0],group->scale[1]}};
+            }
+            map=&sq_ws_live_map;
+            uint32_t offset=entry->offset;
+            for(unsigned n=0;n<span_strips;++n) {
+                nm_fd_strip_t *const live=(nm_fd_strip_t *)(void *)(pack->stream+offset);
+                live->argb=record->argb;
+                offset+=nm_ws_strip_bytes(pack,live->count);
+            }
+            SQ_WS_BINDING(binding);
+        }
+        if(whole) {
+#if defined(__DREAMCAST__) && !(NM_WS_DEBUG&8)
+            if(xmtrx_lost) { shz_xmtrx_load_4x4((const shz_mat4x4_t *)(const void *)view->project); xmtrx_lost=0; }
+            pvr_dr_addr=nm_fd_put_span_sh4(strip,span_strips,base,map,pvr_dr_addr,&strip);
+#else
+#ifdef __DREAMCAST__
+            if(xmtrx_lost) { shz_xmtrx_load_4x4((const shz_mat4x4_t *)(const void *)view->project); xmtrx_lost=0; }
+#endif
+            for(unsigned n=0;n<span_strips;++n) strip=nm_fd_put_strip(strip,view,map,base);
+#endif
+            sq_ta_vertices+=span_vertices; draw_count+=span_vertices-2u*span_strips; sq_ws_now_vertices+=span_vertices;
+        } else {
+            /* The clip path: a strip wholly inside (most of them) by the whole path's writer, one wholly beyond a
+             * plane not at all, the others triangle by triangle (nm_fd_put_strip_tested). */
+            unsigned vertices=0,triangles=0,counts[2]={0,0},strips_whole=0,strips_out=0;
+#ifdef __DREAMCAST__
+            if(xmtrx_lost) { shz_xmtrx_load_4x4((const shz_mat4x4_t *)(const void *)view->project); xmtrx_lost=0; }
+#endif
+            for(unsigned n=0;n<span_strips;++n) {
+                const unsigned inside=nm_fd_put_strip_tested(strip,view,map,base,&vertices,&triangles,counts);
+                if(inside==2) {
+#ifdef __DREAMCAST__
+                    const uint32_t target=pvr_dr_addr;
+                    (void)nm_fd_put_strip_sh4(strip,base,map,(uintptr_t)(target^32u)+32u,(uintptr_t)target+32u);
+                    if(strip->count&1u) pvr_dr_addr=target^32u;
+#else
+                    (void)nm_fd_put_strip(strip,view,map,base);
+#endif
+                    vertices+=strip->count; triangles+=strip->count-2u; ++strips_whole;
+                } else strips_out+=!inside;
+                strip=nm_fd_next(strip,base);
+            }
+            sq_ta_vertices+=vertices; draw_count+=triangles; sq_ws_now_vertices+=vertices; sq_ws_now_clip+=vertices;
+            sq_ws_stats.clip_strips+=span_strips; sq_ws_stats.clip_whole+=strips_whole; sq_ws_stats.clip_out+=strips_out;
+            sq_ws_stats.clip_cut+=counts[1]; sq_ws_stats.clip_tested+=counts[0];
+        }
+    }
+    if(pt) {
+        /* the frame's last list (the opaque callback is always queued with it) */
+        sq_ws_stats.vertices+=sq_ws_now_vertices; sq_ws_stats.headers+=sq_ws_now_headers; sq_ws_stats.clip_vertices+=sq_ws_now_clip;
+        if(sq_ws_now_vertices>sq_ws_stats.max_vertices) sq_ws_stats.max_vertices=sq_ws_now_vertices;
+        if(sq_ws_now_headers>sq_ws_stats.max_headers) sq_ws_stats.max_headers=sq_ws_now_headers;
+        sq_ws_now_vertices=sq_ws_now_headers=sq_ws_now_clip=0;
+    }
+    NM_FT_END(pt ? NM_FT_WS_PT : NM_FT_WS_OP,ft_ws);
+}
+#endif
+#if NM_FAR_DIRECT
+#ifndef NM_FAR_DIRECT_TA
+#define NM_FAR_DIRECT_TA 8192u
+#endif
+static nm_fd_pack_t *sq_fd;
+static pvr_poly_hdr_t *sq_fd_headers;        /* per header record: the class's header with the record's culling */
+static const nm_sq_class_t **sq_fd_classes;  /* per header record: its class (UV mapping, depth) */
+static nm_fd_mapping_t *sq_fd_maps;          /* per header record, this frame: depth factor and UV mapping */
+static uint8_t *sq_fd_state;                 /* per block, this frame: 0 not drawn, 1 clip path, 2 whole */
+static struct { int set; unsigned section; float camera[3]; uint32_t window[8]; nm_instance_t eye; } sq_fd_input;
+static struct { unsigned section, spans[2]; nm_fd_view_t view; int ready; } sq_fd_frame;
+static const unsigned sq_fd_lists[2]={0,1};
+static struct { uint32_t frames, drawn_frames, max_vertices, max_headers, cut_frames, clipped_frames, failed;
+    uint64_t vertices, headers, spans, blocks, clipped, cut, listed; } sq_fd_stats;
+static unsigned sq_fd_now_vertices,sq_fd_now_headers;
+static uint32_t sq_fd_off_frames; /* frames of a scene with the pack and no far frame set: the draw distance Arcade */
+/* NM_FAR_DIRECT_FRAME (per course slot: TA blocks of a whole frame, 0 none): the far blocks take what the frame
+ * before left of it (its TA blocks without its far blocks), never less than NM_FAR_DIRECT_FLOOR. A frame heavy with
+ * cars and near scenery then draws its section's best blocks only, instead of coming late. */
+#ifndef NM_FAR_DIRECT_FRAME
+#define NM_FAR_DIRECT_FRAME 0u,0u,0u
+#endif
+#ifndef NM_FAR_DIRECT_FLOOR
+#define NM_FAR_DIRECT_FLOOR 1536u
+#endif
+static const unsigned sq_fd_frame_target[]={NM_FAR_DIRECT_FRAME};
+static unsigned sq_fd_last_vertices;
+/* The TA budget stops, measured (the report's second line): per stop the vertices and spans of the kept blocks the
+ * list left out, the reserve it kept for the later lists (sq_fd_later_blocks) and, at the next frame's start, what
+ * those lists wrote: a stop is "needless" when the frame's final TA bytes plus the left-out spans fit the budget. */
+static struct { unsigned open, vertices, spans, later, ta_at, section; } sq_fd_stop;
+static struct { uint32_t stops[2], frames, needless, max_missing, max_final, clip_stops; uint64_t missing, later, used, final;
+    uint64_t part[4]; uint32_t unprepared;
+    uint16_t section[256]; } sq_fd_stop_stats;
+static void sq_fd_stop_close(void) {
+    if(!sq_fd_stop.open) return;
+    const unsigned final=sq_ta_vertices+draw_header_count;                     /* TA blocks the frame wrote */
+    ++sq_fd_stop_stats.frames;
+    sq_fd_stop_stats.missing+=sq_fd_stop.vertices; sq_fd_stop_stats.later+=sq_fd_stop.later;
+    sq_fd_stop_stats.used+=sq_ta_vertices-sq_fd_stop.ta_at; sq_fd_stop_stats.final+=final;
+    if(sq_fd_stop.vertices>sq_fd_stop_stats.max_missing) sq_fd_stop_stats.max_missing=sq_fd_stop.vertices;
+    if(final>sq_fd_stop_stats.max_final) sq_fd_stop_stats.max_final=final;
+    if((final+sq_fd_stop.vertices+sq_fd_stop.spans)*32u<=NM_DRAW_TA_BYTES) ++sq_fd_stop_stats.needless;
+    if(sq_fd_stop.section<256u && sq_fd_stop_stats.section[sq_fd_stop.section]<UINT16_MAX) ++sq_fd_stop_stats.section[sq_fd_stop.section];
+    sq_fd_stop.open=0;
+}
+/* What the punch-through list of a stream batch can still write (sq_fd_later_blocks): per face group its
+ * punch-through faces outside the level-of-detail groups, per level-of-detail group those of each level (a mesh has
+ * fewer than 65536 faces). */
+static uint16_t *sq_fd_pt_group;
+static uint16_t (*sq_fd_pt_level)[4];
+static void sq_fd_report(void) {
+    if(sq_fd_off_frames) printf("Native far direct: %lu frames without far blocks (draw distance Arcade, render/scene/draw_distance.h)\n",
+        (unsigned long)sq_fd_off_frames);
+    sq_fd_off_frames=0;
+    if(!sq_fd_stats.frames) return;
+    const unsigned long frames=sq_fd_stats.frames;
+    printf("Native far direct: %lu frames (%lu drawing), TA vertices avg %lu max %lu, headers avg %lu max %lu, spans avg %lu, "
+        "blocks avg %lu of %lu listed, clipped %lu in %lu frames, cut by the frame budget (cap %u) %lu in %lu frames, TA budget stops %lu\n",
+        frames,(unsigned long)sq_fd_stats.drawn_frames,(unsigned long)(sq_fd_stats.vertices/frames),(unsigned long)sq_fd_stats.max_vertices,
+        (unsigned long)(sq_fd_stats.headers/frames),(unsigned long)sq_fd_stats.max_headers,(unsigned long)(sq_fd_stats.spans/frames),
+        (unsigned long)(sq_fd_stats.blocks/frames),(unsigned long)(sq_fd_stats.listed/frames),(unsigned long)sq_fd_stats.clipped,
+        (unsigned long)sq_fd_stats.clipped_frames,(unsigned)NM_FAR_DIRECT_TA,(unsigned long)sq_fd_stats.cut,
+        (unsigned long)sq_fd_stats.cut_frames,(unsigned long)sq_fd_stats.failed);
+    sq_fd_stop_close();
+    if(sq_fd_stop_stats.frames) {
+        const unsigned long n=sq_fd_stop_stats.frames;
+        printf("Native far direct stops: %lu frames (opaque list %lu, punch-through %lu; %lu at a clip-path span), needless by the frame's "
+            "final TA use %lu; left out avg %lu max %lu vertices; reserve avg %lu blocks, the later lists wrote avg %lu; "
+            "frame TA blocks avg %lu max %lu of %u; sections",n,(unsigned long)sq_fd_stop_stats.stops[0],
+            (unsigned long)sq_fd_stop_stats.stops[1],(unsigned long)sq_fd_stop_stats.clip_stops,(unsigned long)sq_fd_stop_stats.needless,
+            (unsigned long)(sq_fd_stop_stats.missing/n),(unsigned long)sq_fd_stop_stats.max_missing,(unsigned long)(sq_fd_stop_stats.later/n),
+            (unsigned long)(sq_fd_stop_stats.used/n),(unsigned long)(sq_fd_stop_stats.final/n),(unsigned long)sq_fd_stop_stats.max_final,
+            (unsigned)(NM_DRAW_TA_BYTES/32u));
+        for(unsigned i=0;i<256u;++i) if(sq_fd_stop_stats.section[i]) printf(" %u:%u",i,(unsigned)sq_fd_stop_stats.section[i]);
+        printf("; reserve parts avg: car cutouts %lu, queue path %lu, all faces x5 %lu (cars %lu, unprepared batches %lu)\n",(unsigned long)(sq_fd_stop_stats.part[0]/n),
+            (unsigned long)(sq_fd_stop_stats.part[1]/n),(unsigned long)(sq_fd_stop_stats.part[2]/n),(unsigned long)(sq_fd_stop_stats.part[3]/n),(unsigned long)(sq_fd_stop_stats.unprepared/n));
+    }
+    nm_memset(&sq_fd_stop_stats,0,sizeof(sq_fd_stop_stats)); nm_memset(&sq_fd_stop,0,sizeof(sq_fd_stop));
+    nm_memset(&sq_fd_stats,0,sizeof(sq_fd_stats));
+}
+static void sq_fd_release(void) {
+    sq_fd_report();
+    free(sq_fd_headers); free(sq_fd_classes); free(sq_fd_state); free(sq_fd_maps); free(sq_fd_pt_group); free(sq_fd_pt_level);
+    sq_fd_headers=NULL; sq_fd_classes=NULL; sq_fd_state=NULL; sq_fd_maps=NULL; sq_fd=NULL; sq_fd_pt_group=NULL; sq_fd_pt_level=NULL;
+    nm_memset(&sq_fd_input,0,sizeof(sq_fd_input)); nm_memset(&sq_fd_frame,0,sizeof(sq_fd_frame));
+}
+/* After the world's emission records: the pack's words and the header records. 0: the pack does not fit this world
+ * (a binding out of range or not resident, a strip whose binding has another class than its header's): no far
+ * direct for the scene, the pack untouched. */
+static int sq_fd_attach(nm_fd_pack_t *pack) {
+    sq_fd_release();
+    const nm_sq_bind_t *const records=sq_emit_records[1];
+    if(!pack || !pack->storage || pack->attached || !records || !world_draw.materials) return 0;
+    const unsigned count=world_draw.materials->count;
+    for(unsigned h=0;h<pack->headers;++h) {
+        const unsigned binding=pack->header[h].binding;
+        if(binding>=count || !records[binding].group->header->cmd) { printf("Native far direct: header %u binding %u not resident\n",h,binding); return 0; }
+    }
+    for(uint32_t offset=0;offset<pack->stream_bytes;) {
+        const nm_fd_strip_t *const strip=(const nm_fd_strip_t *)(const void *)(pack->stream+offset);
+        if(strip->binding>=count || !records[strip->binding].group->header->cmd) { printf("Native far direct: strip binding %u not resident\n",strip->binding); return 0; }
+        offset+=nm_fd_strip_bytes(pack,strip->count);
+    }
+    /* Indexed (NM_FD_INDEXED): each block's mesh is the world pack's as the file has it, every index inside it. */
+    const nm_pack_t *const world=world_draw.pack;
+    if(pack->flags&NM_FD_INDEXED) {
+        _Static_assert(sizeof(nm_vertex_t)==sizeof(nm_fd_vertex_t) && offsetof(nm_vertex_t,u)==offsetof(nm_fd_vertex_t,u),
+            "far direct indexed vertices are the world pack's");
+        if(!world) return 0;
+        for(unsigned b=0;b<pack->blocks;++b) {
+            const nm_fd_block_t *const block=pack->block+b;
+            if(block->mesh>=world->header->meshes || world->meshes[block->mesh].vertex_first!=block->vertex_first) {
+                printf("Native far direct: block %u names mesh %u, not this world's\n",b,block->mesh); return 0;
+            }
+        }
+        for(unsigned k=0;k<pack->spans;++k) {
+            const nm_fd_span_t *const span=pack->span+k;
+            const unsigned vertices=world->meshes[pack->block[span->block].mesh].vertex_count;
+            uint32_t offset=span->offset;
+            for(unsigned n=0;n<span->strips;++n) {
+                const nm_fd_strip_t *const strip=(const nm_fd_strip_t *)(const void *)(pack->stream+offset);
+                const uint16_t *const index=(const uint16_t *)(const void *)(strip+1);
+                for(unsigned v=0;v<strip->count;++v) if(index[v]>=vertices) { printf("Native far direct: span %u index out of its mesh\n",k); return 0; }
+                offset+=nm_fd_strip_bytes(pack,strip->count);
+            }
+        }
+    }
+    /* Every strip of a span has its header's class (the u, v words are its mapping's). */
+    for(unsigned k=0;k<pack->spans;++k) {
+        const nm_fd_span_t *const span=pack->span+k;
+        const nm_sq_class_t *const group=records[pack->header[span->header].binding].group;
+        uint32_t offset=span->offset;
+        for(unsigned n=0;n<span->strips;++n) {
+            const nm_fd_strip_t *const strip=(const nm_fd_strip_t *)(const void *)(pack->stream+offset);
+            if(strip->binding>=count || records[strip->binding].group!=group) {
+                printf("Native far direct: span %u strip binding %u of another class than header %u\n",k,strip->binding,span->header);
+                return 0;
+            }
+            offset+=nm_fd_strip_bytes(pack,strip->count);
+        }
+    }
+    sq_fd_headers=nm_heap_alloc("far direct headers",32,pack->headers*sizeof(*sq_fd_headers));
+    sq_fd_classes=nm_heap_alloc("far direct classes",32,pack->headers*sizeof(*sq_fd_classes));
+    sq_fd_state=nm_heap_alloc("far direct block states",32,pack->blocks);
+    sq_fd_maps=nm_heap_alloc("far direct mappings",32,pack->headers*sizeof(*sq_fd_maps));
+    if(!sq_fd_headers || !sq_fd_classes || !sq_fd_state || !sq_fd_maps) { sq_fd_release(); return 0; }
+    for(unsigned h=0;h<pack->headers;++h) {
+        const nm_sq_class_t *const group=records[pack->header[h].binding].group;
+        sq_fd_classes[h]=group;
+        sq_fd_headers[h]=*group->header;
+        sq_fd_headers[h].mode1=(sq_fd_headers[h].mode1&~(UINT32_C(3)<<27))|
+            ((uint32_t)(pack->header[h].cull ? PVR_CULLING_CCW : PVR_CULLING_NONE)<<27);
+    }
+    /* Each strip's colour (its binding's: the luma of its faces). */
+    for(uint32_t offset=0;offset<pack->stream_bytes;) {
+        nm_fd_strip_t *const strip=(nm_fd_strip_t *)(void *)(pack->stream+offset);
+        strip->argb=records[strip->binding].argb;
+        offset+=nm_fd_strip_bytes(pack,strip->count);
+    }
+#if SQ_STREAMS
+    /* The reserve for the lists after the far blocks (sq_fd_later_blocks): the punch-through faces by face group and
+     * by level of detail. Without the tables (no groups, no memory) the reserve is every punch-through face. */
+    if(world && nm_pack_has_groups(world) && sq_stream_faces) {
+        const nm_header_t *const original=world->data;
+        const unsigned lods=nm_pack_lod_count(world);
+        sq_fd_pt_group=nm_heap_zeroed("far direct punch-through faces by group",32,(original->reserved+1u)*sizeof(*sq_fd_pt_group));
+        sq_fd_pt_level=nm_heap_zeroed("far direct punch-through faces by level",32,(lods+1u)*sizeof(*sq_fd_pt_level));
+        if(!sq_fd_pt_group || !sq_fd_pt_level) { free(sq_fd_pt_group); free(sq_fd_pt_level); sq_fd_pt_group=NULL; sq_fd_pt_level=NULL; }
+        else for(unsigned f=0;f<world->header->faces;++f) {
+            const nm_face_t *const face=world->faces+f;
+            if(!sq_stream_cutout(world,face)) continue;
+            if(sq_lod_face_level && sq_lod_face_level[f]) continue; /* counted by level below */
+            ++sq_fd_pt_group[face->group];
+        }
+        if(sq_fd_pt_level) for(unsigned m=0;m<original->meshes;++m) {
+            const nm_mesh_t *const mesh=world->meshes+m;
+            const unsigned lod_first=mesh->padding[4]&0xffffu,lod_here=lods ? mesh->padding[4]>>16 : 0u;
+            for(unsigned g=0;g<lod_here;++g) {
+                const nm_sq_lod_t *const lod=sq_lod_groups+lod_first+g;
+                unsigned at=mesh->face_first+lod->first;
+                for(unsigned level=0;level<NM_LOD_LEVELS;++level) for(unsigned k=0;k<lod->count[level];++k,++at)
+                    if(sq_stream_cutout(world,world->faces+at)) ++sq_fd_pt_level[lod_first+g][level];
+            }
+        }
+    }
+#endif
+    pack->attached=1;
+    sq_fd=pack;
+    printf("Native far direct: course %u, %u sections, %u blocks, %u headers, %u spans, %u strips, %u vertices (%s); "
+        "TA budget %u vertices (render only)\n",pack->slot,pack->sections,pack->blocks,pack->headers,pack->spans,
+        pack->strips,pack->vertices,pack->flags&NM_FD_INDEXED ? "the world pack's, indexed" : "linear",(unsigned)NM_FAR_DIRECT_TA);
+    return 1;
+}
+/* This frame's camera (world position), window cells (a bit a cell) and the scenery's camera instance (matrix, focus,
+ * viewport, centre: what every cell instance copies), before nm_render_enqueue_objects. */
+static void sq_fd_set_frame(const float camera[3],const uint32_t window[8],const nm_instance_t *eye,unsigned section) {
+    sq_fd_input.set=1; sq_fd_input.section=section;
+    sq_fd_input.eye=*eye;
+    for(unsigned a=0;a<3;++a) sq_fd_input.camera[a]=camera[a];
+    for(unsigned k=0;k<8;++k) sq_fd_input.window[k]=window[k];
+}
+static void sq_fd_prepare(void) {
+    sq_fd_frame.spans[0]=sq_fd_frame.spans[1]=0; sq_fd_frame.ready=0;
+    const int wanted=sq_fd && sq_fd_input.set;
+    sq_fd_input.set=0;
+    if(!wanted) {
+        /* No far frame (the draw distance Arcade, render/scene/draw_distance.h): nothing is queued (the spans stay 0), and
+         * the frame budget's next far frame takes the TA blocks of this one, which has no far blocks. */
+        sq_fd_off_frames+=sq_fd!=NULL; sq_fd_last_vertices=0;
+        return;
+    }
+    if(!world_draw.pack) return;
+    const nm_fd_pack_t *const pack=sq_fd;
+    /* The camera's own instance, not the world's first: with a placed object in the window (its own matrix) the
+     * world's instances share no view (sq_scenery_camera.shared is 0), and the far blocks still take the camera's. */
+    const nm_instance_t *const inst=&sq_fd_input.eye;
+    nm_view_t eye_view;
+    sq_instance_view(world_draw.pack,inst,&eye_view);
+    if(!nm_view_valid(&eye_view)) return;
+    const nm_view_t *const view=&eye_view;
+    nm_fd_view_t *const out=&sq_fd_frame.view;
+    const float fx=(640.0f/496.0f)*ENJ_XSCALE,fy=480.0f/384.0f;
+    nm_copy_words(out->m,inst->matrix,sizeof(out->m));
+    out->sx=inst->focus[0]*fx; out->sy=inst->focus[1]*fy;
+    out->cx=view->center[0]*fx; out->cy=view->center[1]*fy;
+    out->near_z=view->near_z; out->far_z=(0.5f/NM_SKY_DEPTH-1.0f)/1.0625f; /* sq_stream_far's: nearer than the sky */
+    out->guard[0]=(view->bounds[0]-SQ_GUARD_BAND)*fx; out->guard[1]=(view->bounds[1]+SQ_GUARD_BAND)*fx;
+    out->guard[2]=(view->bounds[2]-SQ_GUARD_BAND)*fy; out->guard[3]=(view->bounds[3]+SQ_GUARD_BAND)*fy;
+    out->screen[0]=view->bounds[0]*fx; out->screen[1]=view->bounds[1]*fx;
+    out->screen[2]=view->bounds[2]*fy; out->screen[3]=view->bounds[3]*fy;
+    nm_fd_view_project(out);
+#ifdef __DREAMCAST__
+    if(__builtin_expect(!sq_fd_hardware_checked,0)) sq_fd_hardware_check();
+#endif
+    const unsigned section=sq_fd_input.section<pack->sections ? sq_fd_input.section : nm_fd_section(pack,sq_fd_input.camera);
+    const nm_fd_section_t *const sec=pack->section+section;
+    unsigned used=0,drawn=0,clipped=0,cut=0,budget=NM_FAR_DIRECT_TA;
+    const unsigned target=pack->slot<sizeof(sq_fd_frame_target)/sizeof(*sq_fd_frame_target) ? sq_fd_frame_target[pack->slot] : 0u;
+    if(target) { /* sq_ta_vertices: still the frame before's (the first list writer of a frame clears it) */
+        const unsigned before=sq_ta_vertices,other=before>sq_fd_last_vertices ? before-sq_fd_last_vertices : 0u;
+        const unsigned room=other<target ? target-other : 0u;
+        if(room<budget) budget=room<NM_FAR_DIRECT_FLOOR ? NM_FAR_DIRECT_FLOOR : room;
+    }
+    for(unsigned e=sec->block_first;e<sec->block_first+sec->block_count;++e) {
+        const nm_fd_entry_t *const entry=pack->entry+e;
+        const nm_fd_block_t *const block=pack->block+entry->block;
+        unsigned state=0;
+        if(!(sq_fd_input.window[block->cell>>5]>>(block->cell&31u)&1u)) state=nm_fd_classify(out,block->bounds);
+        if(state && used+entry->vertices>budget) { state=0; ++cut; }
+        if(state) { used+=entry->vertices; ++drawn; clipped+=state==1; }
+        sq_fd_state[entry->block]=(uint8_t)state;
+    }
+    sq_fd_frame.section=section;
+    sq_fd_frame.spans[0]=drawn ? sec->op_spans : 0u; sq_fd_frame.spans[1]=drawn ? sec->pt_spans : 0u;
+    sq_fd_frame.ready=1;
+    ++sq_fd_stats.frames; sq_fd_stats.blocks+=drawn; sq_fd_stats.clipped+=clipped; sq_fd_stats.cut+=cut;
+    sq_fd_stats.listed+=sec->block_count; sq_fd_stats.cut_frames+=cut!=0; sq_fd_stats.clipped_frames+=clipped!=0;
+    sq_fd_stats.drawn_frames+=drawn!=0;
+}
+/* TA blocks (32 bytes) the lists after the far direct opaque spans may still write: every punch-through face the
+ * frame's batches can still draw at its worst (four vertices and a header) and the translucent effects' most faces.
+ * Every batch is prepared once the opaque callbacks ran, so the count is of this frame: a stream batch's faces of the
+ * face groups it draws (its classes) and of each level-of-detail group's level of this frame (Beginner's trees: all
+ * faces of all levels of every cell in view reserved 5 to 10 thousand blocks and stopped the far blocks in a fifth of
+ * the frames); the car streams' punch-through counts, the queue path's queued ones. The far direct path never takes
+ * what they need: they fail the frame when they run out. */
+static unsigned sq_fd_later_part[4];
+static unsigned sq_fd_later_blocks(void) {
+    unsigned faces=SQ_TR_FACES_MAX,part[4]={0,0,0,0}; /* stream, car, queue faces; batches */
+    for(unsigned s=0;s<2;++s) for(unsigned b=0;b<sq_sources[s].count;++b) {
+        const nm_sq_batch_t *const batch=sq_sources[s].batches+b;
+#if SQ_STREAMS
+        if(batch->stream==SQ_BATCH_STREAM && sq_fd_pt_group && batch->prepared) {
+            const nm_mesh_t *const mesh=batch->mesh;
+            const unsigned groups=mesh->padding[1],group_first=mesh->padding[0];
+            const uint8_t *const classes=sq_stream_states[b].levels,*const levels=classes+groups;
+            for(unsigned g=0;g<groups;++g) if(classes[g]) faces+=sq_fd_pt_group[group_first+g];
+            const unsigned lod_first=mesh->padding[4]&0xffffu,lod_here=sq_lod_groups ? mesh->padding[4]>>16 : 0u;
+            for(unsigned i=0;i<lod_here;++i) {
+                if(!classes[sq_lod_groups[lod_first+i].bounds]) continue;
+                const unsigned level=levels[i];
+                /* (a fence sweep code draws two levels: both) */
+                if(level<NM_LOD_LEVELS) faces+=sq_fd_pt_level[lod_first+i][level];
+                else faces+=(unsigned)sq_fd_pt_level[lod_first+i][0]+sq_fd_pt_level[lod_first+i][1]+sq_fd_pt_level[lod_first+i][2];
+            }
+            part[0]+=0; continue;
+        }
+        if(batch->stream==SQ_BATCH_STREAM) { faces+=sq_stream_table[batch->mesh-world_draw.pack->meshes].span[1].count; continue; }
+#endif
+#if SQ_CAR_STREAMS
+        if(batch->stream==SQ_BATCH_CAR) { faces+=batch->mesh->face_count-sq_car_meshes[batch->mesh-draw_pack->meshes].cutouts; part[1]+=batch->mesh->face_count-sq_car_meshes[batch->mesh-draw_pack->meshes].cutouts; ++part[3]; continue; }
+#endif
+        faces+=batch->prepared ? batch->cutout_count : batch->mesh->face_count; part[2]+=batch->prepared ? batch->cutout_count : batch->mesh->face_count; part[3]+=!batch->prepared<<16;
+    }
+    sq_fd_later_part[0]=5u*part[1]; sq_fd_later_part[1]=5u*part[2]; sq_fd_later_part[2]=5u*faces; sq_fd_later_part[3]=part[3];
+#if NM_WORLD_SPANS
+    return 5u*faces+sq_ws_later_blocks();
+#else
+    return 5u*faces;
+#endif
+}
+/* One list's spans of the frame's section: the kept blocks', a header where the record changes. */
+static void sq_fd_submit(void *data) {
+    const unsigned pt=*(const unsigned *)data;
+    if(sq_failed || !sq_fd || !sq_fd_frame.ready) return;
+    NM_FT_BEGIN(ft_fd);
+    const nm_fd_pack_t *const pack=sq_fd;
+    const nm_fd_section_t *const sec=pack->section+sq_fd_frame.section;
+    const nm_fd_view_t *const view=&sq_fd_frame.view;
+    const unsigned first=sec->span_first+(pt ? sec->op_spans : 0u),end=first+(pt ? sec->pt_spans : sec->op_spans);
+    unsigned previous=UINT_MAX,spans=0;
+    const nm_fd_mapping_t *map=sq_fd_maps;
+#ifdef __DREAMCAST__
+    int xmtrx_lost=1;          /* XMTRX holds view->project once loaded */
+#endif
+    if(!draw_header_count) sq_ta_vertices=0;
+    const unsigned later=pt ? 5u*SQ_TR_FACES_MAX : sq_fd_later_blocks();
+    for(unsigned k=first;k<end;++k) {
+        const nm_fd_span_t *const span=pack->span+pack->ref[k];
+        const unsigned state=sq_fd_state[span->block];
+        if(!state) continue;
+        const unsigned changed=span->header!=previous;
+        /* Room for the span: its vertices (the clip path: at most 8 a triangle) and a header. */
+        const unsigned worst=state==2 ? span->vertices : 8u*span->vertices;
+        if(draw_count+worst>NM_DRAW_TRIANGLES || !draw_ta_fits(SQ_TA_UNITS(worst+later),draw_header_count+changed)) {
+            ++sq_fd_stats.failed; ++sq_fd_stop_stats.stops[pt]; sq_fd_stop_stats.clip_stops+=state!=2;
+            if(!sq_fd_stop.open) { sq_fd_stop.open=1; sq_fd_stop.later=later; sq_fd_stop.ta_at=sq_ta_vertices; sq_fd_stop.section=sq_fd_frame.section; sq_fd_stop.vertices=sq_fd_stop.spans=0;
+                for(unsigned i=0;i<3;++i) sq_fd_stop_stats.part[i]+=sq_fd_later_part[i]; sq_fd_stop_stats.part[3]+=sq_fd_later_part[3]&0xffffu; sq_fd_stop_stats.unprepared+=sq_fd_later_part[3]>>16; }
+            for(unsigned j=k;j<end;++j) {
+                const nm_fd_span_t *const left=pack->span+pack->ref[j];
+                if(sq_fd_state[left->block]) { sq_fd_stop.vertices+=left->vertices; ++sq_fd_stop.spans; }
+            }
+            break;
+        }
+        if(changed) {
+            pvr_poly_hdr_t *const header=pvr_dr_target();
+            *header=sq_fd_headers[span->header];
+            pvr_dr_commit(header);
+            ++draw_header_count; ++sq_fd_now_headers;
+            previous=span->header;
+            /* The header's depth factor (the road class follows the camera: sq_road_depth_set, in the update) and
+             * UV mapping, where the frame first writes it. */
+            nm_fd_mapping_t *const now=sq_fd_maps+span->header;
+            const nm_sq_class_t *const group=sq_fd_classes[span->header];
+            const unsigned layer=pack->header[span->header].layer;
+            *now=(nm_fd_mapping_t){layer ? group->depth*draw_layer_scale[layer] : group->depth,
+                {group->origin[0],group->origin[1]},{group->scale[0],group->scale[1]}};
+            map=now;
+        }
+        const nm_fd_strip_t *strip=(const nm_fd_strip_t *)(const void *)(pack->stream+span->offset);
+        const nm_fd_vertex_t *const base=pack->flags&NM_FD_INDEXED ?
+            (const nm_fd_vertex_t *)(const void *)(world_draw.pack->vertices+pack->block[span->block].vertex_first) : NULL;
+        if(state==2) {
+#ifdef __DREAMCAST__
+            /* nm_fd_put_span_sh4 on the store queues (XMTRX: the view's projection, loaded at the list's first whole
+             * span; the clip path's FIPR leaves it). */
+            if(xmtrx_lost) { shz_xmtrx_load_4x4((const shz_mat4x4_t *)(const void *)view->project); xmtrx_lost=0; }
+            pvr_dr_addr=nm_fd_put_span_sh4(strip,span->strips,base,map,pvr_dr_addr,&strip);
+#else
+            for(unsigned n=0;n<span->strips;++n) strip=nm_fd_put_strip(strip,view,map,base);
+#endif
+            sq_ta_vertices+=span->vertices; draw_count+=span->vertices-2u*span->strips; sq_fd_now_vertices+=span->vertices;
+        } else {
+            unsigned vertices=0,triangles=0;
+#ifdef __DREAMCAST__
+            if(xmtrx_lost) { shz_xmtrx_load_4x4((const shz_mat4x4_t *)(const void *)view->project); xmtrx_lost=0; }
+#endif
+            for(unsigned n=0;n<span->strips;++n) strip=nm_fd_put_strip_clipped(strip,view,map,base,&vertices,&triangles);
+            sq_ta_vertices+=vertices; draw_count+=triangles; sq_fd_now_vertices+=vertices;
+        }
+        ++spans;
+    }
+    sq_fd_stats.spans+=spans;
+    if(pt || !sq_fd_frame.spans[1]) {
+        /* the frame's last far direct list */
+        sq_fd_stats.vertices+=sq_fd_now_vertices; sq_fd_stats.headers+=sq_fd_now_headers;
+        if(sq_fd_now_vertices>sq_fd_stats.max_vertices) sq_fd_stats.max_vertices=sq_fd_now_vertices;
+        if(sq_fd_now_headers>sq_fd_stats.max_headers) sq_fd_stats.max_headers=sq_fd_now_headers;
+        sq_fd_last_vertices=sq_fd_now_vertices;
+        sq_fd_now_vertices=sq_fd_now_headers=0;
+    }
+    NM_FT_END(pt ? NM_FT_FAR_PT : NM_FT_FAR_OP,ft_fd);
+}
+#endif
+
 /* Borrowed visible opponents, in detail order; reset only before queueing.
  * 44 is the authored scene limit, not a per-polygon callback pool. */
 static struct {
@@ -7195,6 +8504,13 @@ static int sq_queue_objects(const unsigned *car_parts,unsigned cars,unsigned pla
     }
     for(unsigned s=0;s<(world_draw.pack ? 2u : 1u);++s) {
         unsigned car=0;
+#if NM_WORLD_SPANS
+        /* The window's cells from the span file (include/world_spans.h), before the world's objects. */
+        if(s && sq_ws && sq_ws_frame.set) {
+            enj_render_list_add(PVR_LIST_OP_POLY,sq_ws_submit,(void *)&sq_ws_lists[0]);
+            enj_render_list_add(PVR_LIST_PT_POLY,sq_ws_submit,(void *)&sq_ws_lists[1]);
+        }
+#endif
         for(unsigned first=0;first<sq_sources[s].count;) {
             nm_sq_batch_t *object=sq_sources[s].batches+first;
             unsigned end=first+1;
@@ -7228,6 +8544,11 @@ static int sq_queue_objects(const unsigned *car_parts,unsigned cars,unsigned pla
             if(sq_opponents[pass].count)
                 enj_render_list_add(draw_lists[pass],sq_submit_opponents,(void *)(draw_lists+pass));
     }
+#if NM_FAR_DIRECT
+    /* The far direct path after the world's objects (include/far_direct.h): what the frame's TA budget leaves. */
+    if(sq_fd_frame.spans[0]) enj_render_list_add(PVR_LIST_OP_POLY,sq_fd_submit,(void *)&sq_fd_lists[0]);
+    if(sq_fd_frame.spans[1]) enj_render_list_add(PVR_LIST_PT_POLY,sq_fd_submit,(void *)&sq_fd_lists[1]);
+#endif
     if(sq_tr_count) enj_render_list_add(SQ_TR_LIST,sq_submit_translucent,NULL);
     return 1;
 }

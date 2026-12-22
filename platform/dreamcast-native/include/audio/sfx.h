@@ -14,15 +14,16 @@
  *    controlled flows (engine rpm x6, opponent left/right, slip, skid). The words change in
  *    nm_sfx_update, once per updater call and only those that changed (afx_instance_patch).
  *  - be507d: every effect stops (not the engine); other be50xx except 7e: the engine too.
- * Commands without a flow in the bank are counted only; with NM_SFX_VOICE_STREAM (NATIVE_SFX_VOICE_STREAM=1)
- * the announcer's phrases come from ASSET_ROOT/sfx/voices.pak instead (build_sfx.sh --voices stream): one at a
- * time, read by a worker thread, loaded into AICA RAM beside the race bank and the race music, freed when it
- * ends; two wait at most. (--voices resident puts them into the race bank instead: no flag.)
+ * The announcer's phrases come in packs, one per music track (ASSET_ROOT/sfx/tNN.afb + tNN.dsx, recipes/
+ * sfx-banks.txt): the phrases the original asks for while that track plays. include/audio/sound.h loads a track's
+ * pack into AICA RAM with the track and hands it over here (nm_sfx_pack); its phrases then start as any effect,
+ * and go with the track. Commands without a flow in the race bank or the pack are counted only.
  * Every call comes from the enDjinn updater thread. */
 #ifndef NM_AUDIO_SFX_H
 #define NM_AUDIO_SFX_H
 
 #include <stdint.h>
+#include <aicaflow/bank.h>
 
 typedef struct {
     unsigned flows;        /* flows resident */
@@ -32,18 +33,23 @@ typedef struct {
     unsigned patches;      /* engine patches sent */
     unsigned retries;      /* engine patches or stops put off to the next update (busy, queue full) */
     unsigned layer_starts; /* engine layers keyed on */
-    unsigned voices;       /* NM_SFX_VOICE_STREAM: phrases in sfx/voices.pak */
-    unsigned voice_starts, voice_drops, voice_read_failures; /* phrases played; dropped (queue full, AICA refused) */
-    uint32_t voice_read_us, voice_upload_us; /* longest read (worker thread), longest updater step of the voices */
-    uint32_t voice_chunk_us, voice_chunk_bytes; /* /pc: the longest idle-wait read and its size */
-    uint32_t voice_bytes_per_ms;           /* /pc: the measured read throughput */
-    uint32_t voice_latency_max, voice_latency_mean; /* updates from a phrase's request to its start */
-    unsigned voice_reads, voice_prefetches, voice_prefetch_cancels, voice_hits, voice_overruns; /* reads; requests found read */
-    uint32_t voice_call_us;                /* /pc: the fitted cost of a read call (plus bytes at voice_bytes_per_ms) */
+    unsigned packs;        /* phrase packs taken */
+    unsigned pack_flows;   /* flows of the last pack */
+    unsigned pack_starts;  /* phrases started from the packs */
+    unsigned held_starts;  /* of those, requested while their pack loaded */
+    unsigned pack_cuts;    /* times a pack's phrases were stopped (release, a load's need, the grace over) */
+    unsigned pack_hold;    /* longest a retired pack held its AICA RAM, in updates */
+    unsigned pack_free;    /* longest from a cut (or the retirement, when nothing was cut) to the RAM being back, in updates */
 } nm_sfx_stats_t;
 
 /* After afx_init. asset_root ends in '/'. 0: no effects (reported); the music is unaffected. */
 int nm_sfx_init(const char *asset_root);
+#ifdef NM_SPLASH
+/* make NATIVE_SPLASH=1: before the splash and without AICAflow, the heap blocks nm_sfx_init keeps (the engine table
+ * and the flows' directory, sized from ASSET_ROOT/sfx/race.dsx), so that they lie below the assets loaded behind
+ * the splash. nm_sfx_init then fills them. 0: nothing reserved (nm_sfx_init allocates, and reports a bad file). */
+int nm_sfx_reserve(const char *asset_root);
+#endif
 /* One packed command (status in bits 23..16). Music commands are ignored here. */
 void nm_sfx_command(uint32_t command);
 /* Once per updater call: the engine layers' changes. */
@@ -52,14 +58,21 @@ void nm_sfx_update(void);
  * instances, then frees the flows and the bank. Before afx_shutdown. */
 void nm_sfx_shutdown(void (*wait_ms)(unsigned));
 const nm_sfx_stats_t *nm_sfx_stats(void);
-/* Before any other AICAflow load (sound.c's recordings): completes a streamed phrase's G2 chunk in flight,
- * since AICAflow takes one DMA at a time. Nothing without NM_SFX_VOICE_STREAM. */
-void nm_sfx_quiesce(void);
-/* The announcer's phrases likely to be requested next, most likely first (race_sound.c, once a tick): the
- * streamed phrases prefetch them. Nothing without NM_SFX_VOICE_STREAM. */
-void nm_sfx_hint(const uint32_t *keys, unsigned n);
-/* The phrases' share of the idle wait for the PVR (code/audio/idle_wait.c): one /pc read within budget_us,
- * returns the microseconds it took (0: nothing to read). Nothing without NM_SFX_VOICE_STREAM. */
-uint32_t nm_sfx_idle(uint32_t budget_us);
+/* sound.c: music track `track`'s phrase pack, its sfx/tNN.afb streamed into bank, its sfx/tNN.dsx in dsx (size
+ * bytes; the caller frees it). Takes the bank either way; an earlier pack is released first. 1: its phrases play
+ * from now on. */
+int nm_sfx_pack(unsigned track, const afx_bank_t *bank, const unsigned char *dsx, uint32_t size);
+/* The pack goes at once: its phrases still sounding stop, its flows and bank are released. */
+void nm_sfx_pack_release(void);
+/* The pack goes with its track: its flows and bank are released, a phrase still sounding plays to its end and
+ * holds the pack's AICA RAM until then (nm_sfx_pack_settling), at most five seconds of updates: then it is cut. */
+void nm_sfx_pack_retire(void);
+/* The phrases of the pack still sounding stop: a load that needs a retired pack's room takes it. */
+void nm_sfx_pack_cut(void);
+/* sound.c: 1 while a track loads, 0 when it is resident or dropped. Meanwhile up to four requests without a flow
+ * wait for its pack (the original asks for a scene's first phrase with its music): they start when it arrives. */
+void nm_sfx_pack_loading(int on);
+/* 1 while a released pack's bank still takes AICA RAM (a phrase sounding or stopping): a load waits for the room. */
+int nm_sfx_pack_settling(void);
 
 #endif

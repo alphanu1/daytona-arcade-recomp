@@ -8,6 +8,16 @@ endif
 include $(ENDJINN_ROOT)/base_link.mk
 
 $(OBJS): Makefile local.cfg.mk
+# enDjinn's objects carry ENJ_DEBUG_MENU (local.cfg.mk NATIVE_DEBUG_MENU) and depend on its base_link.mk alone: a stamp
+# per setting rebuilds them, and the game's, when it changes.
+NM_DEBUG_MENU_STAMP := $(ENJ_BUILDDIR)/enDjinn/debug-menu-$(NATIVE_DEBUG_MENU).stamp
+$(OBJS) $(ENJ_LIB_OBJS): $(NM_DEBUG_MENU_STAMP)
+$(NM_DEBUG_MENU_STAMP):
+	@mkdir -p $(dir $@)
+	@rm -f $(ENJ_BUILDDIR)/enDjinn/debug-menu-*.stamp
+	@touch $@
+# The debug menu (code/debug_menu.c): outside the LTO unit, as the other front-end units.
+$(ENJ_BUILDDIR)/code/debug_menu.o: DEFINES += -fno-lto
 # Presentation only: global fast-math aborts the live race at tick 563.
 # Preserve finite-input guards at asset/geometry boundaries.
 $(filter $(ENJ_BUILDDIR)/code/render/%.o $(ENJ_BUILDDIR)/code/geometry.o,$(OBJS)): ENJ_CFLAGS += -ffast-math -fno-finite-math-only
@@ -43,6 +53,11 @@ $(addprefix $(ENJ_BUILDDIR)/code/audio/,sfx.o race_sound.o idle_wait.o): DEFINES
 # The memory dispatchers (code/nm_mem.c, include/nm_mem.h): SH4ZAM's inline forms without their asserts (the
 # dispatcher establishes the alignment and size each form requires before calling it).
 $(ENJ_BUILDDIR)/code/nm_mem.o: DEFINES += -DNDEBUG
+# The drive board's stream and the rumble pack's player (include/drive_board.h, rumble.h): outside the LTO unit too, a
+# call an iteration from the scenes, for size (-Os after ENJ_CFLAGS' -O3): .text has little room before the 8 KiB
+# step that moves the statics (HANDOFF.md, 31 October, "Where the statics sit"). No switch tables: they
+# would go to .rodata, whose end places .data and .bss (code/drive_board.c).
+$(ENJ_BUILDDIR)/code/drive_board.o: DEFINES += -fno-lto -Os -fno-tree-switch-conversion
 # The scene loader (scene_loader.c: the attract's load in the title's frames) too.
 $(ENJ_BUILDDIR)/code/scene_loader.o: DEFINES += -fno-lto
 # The props (props.c, props_scene.c: cones) and Expert's world actors (expert_actors.c) too.
@@ -66,22 +81,36 @@ $(AICAFLOW_LIB): FORCE_AICAFLOW
 FORCE_AICAFLOW:
 $(ENJ_BUILDDIR)/code/audio/sound.o: $(AICAFLOW_ROOT)/firmware/aicaflow.drv include/audio/music_map.h include/audio/sfx.h
 $(ENJ_BUILDDIR)/code/audio/sound.o: DEFINES += $(NATIVE_SOUND_DEFINES)
+# NATIVE_SPLASH=1 (local.cfg.mk): AICAflow's splash library, built and tracked the same way; code/boot_splash.c,
+# which runs it, outside the LTO unit as the other boot and front-end units are.
+ifeq ($(NATIVE_SPLASH),1)
+$(ENJ_BINDIR)/$(ENJ_BASENAME).elf: $(AICAFLOW_SPLASH_LIB)
+$(AICAFLOW_SPLASH_LIB): FORCE_AICAFLOW
+	$(MAKE) -C $(@D)
+$(ENJ_BUILDDIR)/code/boot_splash.o: DEFINES += -fno-lto
+endif
+# NATIVE_SH4ZAM_SPLASH=1 (local.cfg.mk): code/sh4zam_splash.c likewise, and with SH4ZAM's release forms (no asserts)
+# as nm_mem.o (NATIVE_SH4ZAM_SPLASH_DEFINES=-UNDEBUG: with them, to check its calls); the logo's table is its input.
+ifeq ($(NATIVE_SH4ZAM_SPLASH),1)
+$(ENJ_BUILDDIR)/code/sh4zam_splash.o: DEFINES += -fno-lto -DNDEBUG $(NATIVE_SH4ZAM_SPLASH_DEFINES)
+$(ENJ_BUILDDIR)/code/sh4zam_splash.o: include/sh4zam_logo.h
+endif
 endif
 # NATIVE_HOT_ORDER (local.cfg.mk): relink when the ordering file changes.
 ifeq ($(NATIVE_HOT_ORDER),1)
 $(ENJ_BINDIR)/$(ENJ_BASENAME).elf: $(NATIVE_HOT_ORDER_FILE)
 endif
-# NATIVE_LAYOUT (local.cfg.mk, tools/hot_layout.py): the ordering file from config/hot_layout.tsv, and after the link
+# NATIVE_LAYOUT (local.cfg.mk, tools/hot_layout.py): the ordering file from NATIVE_LAYOUT_CONFIG, and after the link
 # a loud warning for every hot entry that is not where the config puts it (make check fails on it).
 ifeq ($(NATIVE_LAYOUT),1)
-$(NATIVE_LAYOUT_LD): config/hot_layout.tsv tools/hot_layout.py
+$(NATIVE_LAYOUT_LD): $(NATIVE_LAYOUT_CONFIG) tools/hot_layout.py
 	@mkdir -p $(dir $@)
 	python3 tools/hot_layout.py ld $< -o $@
 $(ENJ_BINDIR)/$(ENJ_BASENAME).elf: $(NATIVE_LAYOUT_LD)
 .PHONY: layout-check
 all: layout-check
 layout-check: $(ENJ_BINDIR)/$(ENJ_BASENAME).elf
-	@python3 tools/hot_layout.py check config/hot_layout.tsv $< --warn
+	@python3 tools/hot_layout.py check $(NATIVE_LAYOUT_CONFIG) $< --warn
 endif
 
 # The disc image (recipes/README.md, "Disc image"): enDjinn's image target, mkdcdisc with ENJ_ROMDIR at the root.
@@ -107,7 +136,7 @@ else
 	sh tests/check_build.sh $(ENJ_BUILDDIR)/code/main.o $<
 endif
 ifeq ($(NATIVE_LAYOUT),1)
-	python3 tools/hot_layout.py check config/hot_layout.tsv $<
+	python3 tools/hot_layout.py check $(NATIVE_LAYOUT_CONFIG) $<
 endif
 	python3 tests/test_practice_render_split.py
 	python3 tests/test_matrix_load.py
@@ -115,6 +144,10 @@ endif
 	python3 tests/test_sq_quads.py
 	python3 tests/test_render_profile.py
 	python3 tests/test_inspect_pause.py
+	python3 tests/test_car_drawn_level.py
+	python3 tests/test_draw_distance.py
+	python3 tests/test_attract_preload.py
+	python3 tests/test_menu_race.py
 	python3 tests/test_inspect_camera.py
 	python3 tests/test_title_mode.py
 	python3 tests/test_select_mode.py
@@ -130,6 +163,9 @@ endif
 	  -DNM_STEER_CURVE=$(NATIVE_STEER_CURVE) -DNM_STEER_DEADZONE=$(NATIVE_STEER_DEADZONE) tests/test_steer_curve.c -lm \
 	  -o $(ENJ_BUILDDIR)/steer-curve-check
 	$(ENJ_BUILDDIR)/steer-curve-check
+	cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude \
+	  -DNM_RUMBLE_JOLT_TICKS=$(NATIVE_RUMBLE_JOLT_TICKS) tests/test_rumble.c -o $(ENJ_BUILDDIR)/rumble-check
+	$(ENJ_BUILDDIR)/rumble-check
 	cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/test_race_sound.c -lm -o $(ENJ_BUILDDIR)/race-sound-check
 	$(ENJ_BUILDDIR)/race-sound-check
 	cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude tests/test_game_save.c \
@@ -147,10 +183,16 @@ ifndef NATIVE_TRANSFER_BENCH
 	  -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include -I$(AICAFLOW_ROOT)/driver/sh4/include \
 	  tests/test_sfx.c -o $(ENJ_BUILDDIR)/sfx-check
 	$(ENJ_BUILDDIR)/sfx-check $(if $(wildcard $(ENJ_ROMDIR)/sfx/race.dsx),$(abspath $(ENJ_ROMDIR))/)
-	cc -std=gnu11 -O1 -Wall -Wextra -Werror -DNM_SFX_VOICE_STREAM=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  -Iinclude -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include \
-	  -I$(AICAFLOW_ROOT)/driver/sh4/include tests/test_sfx.c -o $(ENJ_BUILDDIR)/sfx-voices-check
-	$(ENJ_BUILDDIR)/sfx-voices-check
+# The same two with NATIVE_SPLASH=1's start in two parts (include/boot_splash.h: nm_sound_start, nm_sfx_reserve), in
+# every build: the checks are of the sources, not of the ELF.
+	cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -DNM_SPLASH \
+	  -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include -I$(AICAFLOW_ROOT)/driver/sh4/include \
+	  -pthread tests/test_sound.c -o $(ENJ_BUILDDIR)/sound-splash-check
+	$(ENJ_BUILDDIR)/sound-splash-check
+	cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude -DNM_SPLASH \
+	  -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include -I$(AICAFLOW_ROOT)/driver/sh4/include \
+	  tests/test_sfx.c -o $(ENJ_BUILDDIR)/sfx-splash-check
+	$(ENJ_BUILDDIR)/sfx-splash-check $(if $(wildcard $(ENJ_ROMDIR)/sfx/race.dsx),$(abspath $(ENJ_ROMDIR))/)
 endif
 ifndef NATIVE_TRANSFER_BENCH
 	cc -std=c11 -O1 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off -fsanitize=address,undefined -Iinclude -I$(abspath $(RACE_ASSET_DIR)) -I$(abspath $(NATIVE_PODIUM_DATA_DIR)) tests/test_podium_scene.c code/drive.c code/contact.c code/road.c code/path.c -lm -o $(ENJ_BUILDDIR)/podium-scene-check

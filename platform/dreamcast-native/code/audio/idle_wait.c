@@ -1,10 +1,9 @@
 /* enDjinn's frame waits in pvr_wait_ready for the PVR before the scene's registration (local.cfg.mk links it with
  * --wrap=pvr_wait_ready). That wait is the CPU's idle time: the file reads that hold the whole CPU with
  * interrupts off (dcload's /pc) run there, never in an update, sized to the shortest wait of the last frames (read
- * and wait together) less a margin, so the frame's work is not delayed. First the announcer's phrases (audio/sfx.h
- * nm_sfx_idle, short and time-critical), then the music's loads (audio/sound.h nm_sound_idle) with what is left,
- * then a scene load running in the frames of the screen before it (scene_loader.h) until the same end. */
-#include "audio/sfx.h"
+ * and wait together) less a margin, so the frame's work is not delayed. First the music's loads (audio/sound.h
+ * nm_sound_idle, with the tracks' phrase packs), then a scene load running in the frames of the screen before it
+ * (scene_loader.h) until the same end. */
 #include "audio/sound.h"
 #include "scene_loader.h"
 #ifdef _arch_dreamcast
@@ -30,8 +29,8 @@ int __wrap_pvr_wait_ready(void) {
     uint32_t shortest = UINT32_MAX;
     for (unsigned i = 0; i < IDLE_FRAMES; ++i) if (idle_us[i] < shortest) shortest = idle_us[i];
     if (shortest > IDLE_MARGIN_US) {
-        const uint32_t budget = shortest - IDLE_MARGIN_US, used = nm_sfx_idle(budget);
-        if (used < budget) (void)nm_sound_idle(budget - used);
+        const uint32_t budget = shortest - IDLE_MARGIN_US;
+        (void)nm_sound_idle(budget);
         if (nm_loader_busy()) nm_loader_idle(begin + budget);
     }
     /* Then the world's stream record cache (render/models/model_renderer.h), with what is left; it counts the frames

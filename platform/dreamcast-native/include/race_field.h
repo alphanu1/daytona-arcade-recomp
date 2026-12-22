@@ -432,8 +432,10 @@ static inline int nm_race_opponent_step(nm_race_car_t *cars, unsigned count, uns
  * this pass while latched flags remain23, even though next phase is24.
  * Caller owns initialization, phase timers, early diagnostic/enable gates,
  * then traffic/collisions/event tail. A late failure stops the scene, without
- * rolling back earlier cars or shared writes. No scheduler or recorded poses. */
-static inline int nm_race_movement_step(nm_race_car_t *cars,unsigned count,
+ * rolling back earlier cars or shared writes. No scheduler or recorded poses.
+ * Out of line: a hot-layout entry (config/hot_layout*.tsv); with SH4ZAM 1565dfd's inline copies GCC folded it into
+ * nm_race_scene_step, outside the hot block. */
+static __attribute__((noinline,unused)) int nm_race_movement_step(nm_race_car_t *cars,unsigned count,
         nm_race_shared_t *shared,uint8_t *rolling,uint32_t *start_flags,
         const nm_drive_params_t *math,const nm_intro_speed_params_t *speed,
         const nm_contact_pack_t *contact,const nm_road_pack_t *road,const nm_path_pack_t paths[8],

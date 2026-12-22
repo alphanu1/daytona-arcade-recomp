@@ -20,6 +20,8 @@ static int next_ready,next_replace,writer_running;
 static unsigned settings_sets,settings_written;
 static nm_save_insert_t queue[QUEUE_INSERTS];
 static unsigned queued;
+/* Clears of the records: the writer drops what it wrote from the requests only if none came while it was at the card. */
+static unsigned clears;
 static nm_settings_t next_settings;
 
 #ifdef _arch_dreamcast
@@ -78,15 +80,18 @@ static void *writer(void *unused) {
         nm_memcpy(work_file,next_file,sizeof(work_file));
         const unsigned count=queued;nm_memcpy(work_queue,queue,count*sizeof(*queue));
         const int replace=next_replace;const nm_settings_t settings=next_settings;
-        const unsigned sets=settings_sets,changed=sets!=settings_written;
+        const unsigned sets=settings_sets,changed=sets!=settings_written,cleared=clears;
         next_ready=0;
         UNLOCK();
         const nm_save_result_t r=nm_save_store_write(device,work_file,work_queue,replace ? 0 : count,
             changed ? &settings : NULL,!replace,scratch);
         LOCK();
         if(r==NM_SAVE_OK) {
-            nm_memmove(queue,queue+count,(queued-count)*sizeof(*queue));queued-=count;
-            if(replace) next_replace=0;
+            /* A clear during the write emptied the queue and asks for a replacing write of its own: both stay. */
+            if(cleared==clears) {
+                nm_memmove(queue,queue+count,(queued-count)*sizeof(*queue));queued-=count;
+                if(replace) next_replace=0;
+            }
             settings_written=sets;
         }
         status.last=r;
@@ -108,12 +113,14 @@ void nm_game_save_boot(const nm_race_record_seed_t seeds[NM_SAVE_TABLES][NM_SAVE
     record_seeds=seeds;use_card=card;
     nm_save_defaults(&live,seeds);
     nm_memset(inserted,0,sizeof(inserted));
-    queued=0;next_ready=next_replace=0;settings_sets=settings_written=0;
+    queued=0;next_ready=next_replace=0;settings_sets=settings_written=0;clears=0;
     status=(nm_game_save_status_t){.boot=use_card ? nm_save_store_load(device,&live) : NM_SAVE_NO_CARD,
         .last=NM_SAVE_NO_FILE};
-    printf("Native save: boot %s%s; difficulty %s, advertise sound %s\n",nm_save_result_name(status.boot),
-        use_card ? "" : " (scripted: defaults, never written)",
-        nm_settings_difficulty_name(live.settings.difficulty),nm_settings_advertise_name(live.settings.advertise_sound));
+    printf("Native save: boot %s%s; difficulty %s, advertise sound %s; saved draw distance %s, steering curve %u.%u, "
+        "dead zone %u\n",nm_save_result_name(status.boot),use_card ? "" : " (scripted: defaults, never written)",
+        nm_settings_difficulty_name(live.settings.difficulty),nm_settings_advertise_name(live.settings.advertise_sound),
+        live.settings.draw_distance==NM_DRAW_DISTANCE_ARCADE ? "Arcade" : "Enhanced",live.settings.steer_curve/10u,
+        live.settings.steer_curve%10u,live.settings.steer_deadzone);
 }
 
 const nm_settings_t *nm_game_settings(void) { return &live.settings; }
@@ -140,7 +147,7 @@ void nm_game_records_clear(void) {
     const nm_settings_t settings=live.settings;
     nm_save_defaults(&live,record_seeds);live.settings=settings;
     nm_memset(inserted,0,sizeof(inserted));
-    LOCK();queued=0;next_replace=1;UNLOCK();
+    LOCK();queued=0;next_replace=1;++clears;UNLOCK();
 }
 
 void nm_game_save_request(void) {

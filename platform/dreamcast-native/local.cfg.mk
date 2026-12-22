@@ -530,6 +530,9 @@ ifdef NATIVE_SAMPLE_PROFILE
 # asset root after shutdown. Diagnostic, not a game build.
 ENJ_BASENAME := $(ENJ_BASENAME)-sample-profile
 ENJ_CFLAGS += -DNATIVE_SAMPLE_PROFILE
+ifdef NATIVE_SAMPLE_PROFILE_SAMPLES
+ENJ_CFLAGS += -DNM_SAMPLE_SAMPLES=$(NATIVE_SAMPLE_PROFILE_SAMPLES)
+endif
 endif
 # Punch-through chunk size of the PVR's ISP_FEED_CFG in vertices (code/main.c). Default 512; KOS's own value is 64.
 # NATIVE_DIAG_PT_CHUNK is the former name of this setting and still accepted.
@@ -630,6 +633,12 @@ NM_LATE_CAPTURE_POOL_BYTES := $(shell echo $$(($(NM_LATE_CAPTURE_SLOTS)*$(NM_LAT
 NATIVE_DIAG_LATE_CAPTURE_NAME ?= late-capture$(if $(LATE_CAPTURE_SUFFIX),-full)
 ifeq ($(origin NATIVE_DIAG_LATE_CAPTURE_SPARE),command line)
 LATE_CAPTURE_SUFFIX := $(LATE_CAPTURE_SUFFIX)-spare$(NATIVE_DIAG_LATE_CAPTURE_SPARE)
+endif
+# NATIVE_DIAG_LATE_CAPTURE_TICKS=STEP: instead of the late frames, the first frame at or after race tick STEP/2,
+#   3 STEP/2, ...: pictures of the same ticks from two builds of one scripted race, compared on the host.
+ifdef NATIVE_DIAG_LATE_CAPTURE_TICKS
+ENJ_CFLAGS += -DNM_LATE_CAPTURE_TICKS=$(NATIVE_DIAG_LATE_CAPTURE_TICKS)u
+LATE_CAPTURE_SUFFIX := $(LATE_CAPTURE_SUFFIX)-ticks$(NATIVE_DIAG_LATE_CAPTURE_TICKS)
 endif
 ENJ_BASENAME := $(ENJ_BASENAME)-latecap$(NATIVE_DIAG_LATE_CAPTURE)$(LATE_CAPTURE_SUFFIX)
 ENJ_CFLAGS += -DNM_DIAG_LATE_CAPTURE=$(NATIVE_DIAG_LATE_CAPTURE) -DNM_LATE_CAPTURE_FIRST=$(NATIVE_DIAG_LATE_CAPTURE) \
@@ -763,15 +772,7 @@ endif
 else
 $(error NATIVE_LAYOUT must be 0 or 1)
 endif
-# NATIVE_SFX_VOICE_STREAM=1: the announcer's phrases streamed from ASSET_ROOT/sfx/voices.pak (audio/sfx.h; recipes
-#   build_sfx.sh --voices stream), one at a time beside the PCM8 race music: a worker thread (8 KiB stack), the
-#   pack's directory and one phrase buffer (the largest phrase, about 24 KB) on the heap. Without it, phrases play
-#   only when the race bank holds them (build_sfx.sh --voices resident, beside the race music in ADPCM).
-ifeq ($(NATIVE_SFX_VOICE_STREAM),1)
-ENJ_BASENAME := $(ENJ_BASENAME)-voices
-ENJ_CFLAGS += -DNM_SFX_VOICE_STREAM=1
-endif
-# File reads of the sound (the music's loads, the streamed phrases) in enDjinn's idle wait for the PVR
+# File reads of the sound (the music's loads with their phrase packs) in enDjinn's idle wait for the PVR
 # (code/audio/idle_wait.c __wrap_pvr_wait_ready).
 ENJ_LDFLAGS += -Wl,--wrap=pvr_wait_ready
 # A scene's load in the frames of the screen before it (code/scene_loader.c, scene_loader.h): its job's file calls
@@ -1064,8 +1065,8 @@ ENJ_DEFAULT_OPTLEVEL := 3
 ENJ_CFLAGS += $(KOS_CFLAGS) -fno-fast-math -ffp-contract=off -include $(abspath include/finite.h)
 ENJ_CFLAGS += -I$(KOS_PORTS)/include/zlib
 # NATIVE_SH4ZAM_ROOT: the SH4ZAM checkout (its include/, and lib/libsh4zam.a built from it) used instead of the one
-#   installed in KOS's addons. Default: extern/sh4zam at the pinned release (v0.10.0, 70dbb17; platform/dreamcast-native/scripts/fetch_sh4zam.sh), since KOS's copy
-#   is shared and can move. SHZ_SH4_DOT_FIPR: v0.10.0 computes shz_dot6f/shz_dot8f (and the squared magnitudes) with
+#   installed in KOS's addons. Default: extern/sh4zam at the pinned commit (master 1565dfd, v0.11.0-40; platform/dreamcast-native/scripts/fetch_sh4zam.sh), since KOS's copy
+#   is shared and can move. SHZ_SH4_DOT_FIPR: since v0.10.0 it computes shz_dot6f/shz_dot8f (and the squared magnitudes) with
 #   scalar FPU code unless it is defined; the renderer's bounds (geometry.c) and face classes (model_submission.h)
 #   mirror the FIPR form in their own asm, so the FIPR form stays. NATIVE_SH4ZAM_ROOT= (empty) links KOS's copy.
 NATIVE_SH4ZAM_ROOT ?= $(abspath ../../extern/sh4zam)
@@ -1077,6 +1078,14 @@ ENJ_CFLAGS += -I$(abspath $(NATIVE_SH4ZAM_ROOT))/include -DSHZ_SH4_DOT_FIPR
 ENJ_LDLIBS += $(abspath $(NATIVE_SH4ZAM_ROOT))/lib/libsh4zam.a -lz
 else
 ENJ_LDLIBS += -lsh4zam -lz
+endif
+# NATIVE_SHZ_FPSCR_ASSERT=1: SH4ZAM's FPSCR.PR/SZ asserts on entry of its inline SH4 routines stay in (include/nm_mem.h
+#   takes them out otherwise): a check build, 30 KiB more .text, not for timing.
+ifeq ($(NATIVE_SHZ_FPSCR_ASSERT),1)
+ENJ_BASENAME := $(ENJ_BASENAME)-shzfpscr
+ENJ_CFLAGS += -DNM_SHZ_FPSCR_ASSERT
+else ifneq ($(filter-out 0,$(NATIVE_SHZ_FPSCR_ASSERT)),)
+$(error NATIVE_SHZ_FPSCR_ASSERT must be 0 or 1)
 endif
 # Sound: AICAflow (include/audio/sound.h). platform/dreamcast-native/scripts/fetch_aicaflow.sh puts it into extern/aicaflow (AICAFLOW_ROOT selects
 #   another checkout); the Makefile builds its SH4 library there, code/audio/sound.c embeds its ARM7 firmware, and KOS's
@@ -1092,7 +1101,73 @@ endif
 AICAFLOW_LIB := $(AICAFLOW_ROOT)/driver/sh4/libaicaflow_host.a
 ENJ_CFLAGS += -I$(AICAFLOW_ROOT)/driver/include -I$(AICAFLOW_ROOT)/driver/format/include \
               -I$(AICAFLOW_ROOT)/driver/sh4/include --embed-dir=$(AICAFLOW_ROOT)/firmware
+# NATIVE_SPLASH=1: the splashes at power-on (include/boot_splash.h): enDjinn's lamp engine with its AICAflow sound,
+#   then AICAflow's logo and its sound, while the attract's first scene loads in the splashes' frames (the scene
+#   loader); the game's own sound loads after them. START or A skips each once the load is done. AICAflow's splash
+#   library, driver/splash, is built in the AICAflow checkout as AICAFLOW_LIB is (Makefile) and linked before it;
+#   enDjinn's sound for its splash (addons/aicaflow) is built in through ENJ_AICAFLOW_DIR, this AICAFLOW_ROOT, which
+#   also links AICAFLOW_LIB (enDjinn's base_link.mk): it is not added here a second time.
+#   Default 1 for a game build: one that starts in the attract (no AUTO_START, or AUTO_START=attract) and is not one
+#   of the timed or scripted test builds. Default 0 for those, which start as they did before the splash existed:
+#   AUTO_START into a race, NATIVE_RACE_SCRIPT, NATIVE_DRIVING_TEST, NATIVE_ATTRACT_LOOPS, NATIVE_PAD_MONKEY=1,
+#   NATIVE_PODIUM_TEST, NATIVE_SOUND_TEST, NATIVE_SOUND=0, a RACE_TICK_LIMIT other than 0, and ENJ_FSAA=1 (the splash
+#   draws at vid_mode's width). NATIVE_SPLASH=1 on one that starts in the attract is allowed (with NATIVE_SOUND=0 the
+#   splash is silent). With 0 nothing of the splash is compiled or linked.
+#   ELF suffix where the value is not the build's default: -splash, -nosplash.
+NATIVE_SPLASH_DEFAULT := $(if $(strip $(filter-out attract,$(AUTO_START)) $(NATIVE_RACE_SCRIPT) $(NATIVE_DRIVING_TEST) \
+  $(NATIVE_ATTRACT_LOOPS) $(filter 1,$(NATIVE_PAD_MONKEY)) $(NATIVE_PODIUM_TEST) $(NATIVE_SOUND_TEST) \
+  $(filter 0,$(NATIVE_SOUND)) $(filter-out 0,$(RACE_TICK_LIMIT)) $(filter 1,$(ENJ_FSAA))),0,1)
+NATIVE_SPLASH ?= $(NATIVE_SPLASH_DEFAULT)
+ifeq ($(NATIVE_SPLASH),1)
+ifneq ($(strip $(filter-out attract,$(AUTO_START)) $(NATIVE_RACE_SCRIPT) $(NATIVE_DRIVING_TEST) $(NATIVE_SOUND_TEST) $(filter 1,$(ENJ_FSAA))),)
+$(error NATIVE_SPLASH=1 needs a build that starts in the attract with the game's sound: not AUTO_START into a race, NATIVE_RACE_SCRIPT, NATIVE_DRIVING_TEST, NATIVE_SOUND_TEST or ENJ_FSAA=1)
+endif
+ifeq ($(wildcard $(AICAFLOW_ROOT)/driver/splash/Makefile),)
+$(error No splash library in the AICAflow at $(AICAFLOW_ROOT) (driver/splash): NATIVE_SPLASH=1 needs the pinned commit, platform/dreamcast-native/scripts/fetch_aicaflow.sh)
+endif
+AICAFLOW_SPLASH_LIB := $(AICAFLOW_ROOT)/driver/splash/libaicaflow_splash.a
+ENJ_CFLAGS += -DNM_SPLASH -I$(AICAFLOW_ROOT)/driver/splash/include
+ENJ_LDLIBS += $(AICAFLOW_SPLASH_LIB)
+ENJ_AICAFLOW_DIR := $(AICAFLOW_ROOT)
+else ifneq ($(NATIVE_SPLASH),0)
+$(error NATIVE_SPLASH must be 0 or 1)
+else
+ENJ_AICAFLOW_DIR :=
+endif
+ifneq ($(NATIVE_SPLASH),$(NATIVE_SPLASH_DEFAULT))
+ENJ_BASENAME := $(ENJ_BASENAME)-$(if $(filter 0,$(NATIVE_SPLASH)),no)splash
+endif
+# NATIVE_SH4ZAM_SPLASH=1: a third splash after AICAflow's, SH4ZAM's logo as a cloud of points that gathers from a
+#   turning cloud and plays with the pad (include/sh4zam_splash.h), the load still running behind it. AICAflow's
+#   splash then plays its own length and SH4ZAM's, the last, holds for the load. Default: NATIVE_SPLASH's value; only with
+#   NATIVE_SPLASH=1. NATIVE_SH4ZAM_SPLASH_STEP=2|3|4: a point stands for SxS pixels of the 384x256 art (2x2 in its
+#   small "POWERED BY SH4ZAM" line), 15240, 7212 or 4397 points (include/sh4zam_logo.h, tools/sh4zam_logo.py). Each
+#   takes about 108 bytes of the TA's vertex buffer (a textured sprite): default 3 with NATIVE_TA_KIB=1024 or more, 4
+#   below (so 4 in the game's 768); 2 needs 2048.
+#   ELF suffix where a value is not its default: -shzsplash, -noshzsplash, -shzstepN.
+NATIVE_SH4ZAM_SPLASH ?= $(NATIVE_SPLASH)
+NATIVE_SH4ZAM_SPLASH_STEP_DEFAULT := $(if $(shell test $(or $(NATIVE_TA_KIB),512) -ge 1024 && echo y),3,4)
+NATIVE_SH4ZAM_SPLASH_STEP ?= $(NATIVE_SH4ZAM_SPLASH_STEP_DEFAULT)
+ifeq ($(NATIVE_SH4ZAM_SPLASH),1)
+ifneq ($(NATIVE_SPLASH),1)
+$(error NATIVE_SH4ZAM_SPLASH=1 needs NATIVE_SPLASH=1: it plays after AICAflow's splash)
+endif
+ifeq ($(filter 2 3 4,$(NATIVE_SH4ZAM_SPLASH_STEP)),)
+$(error NATIVE_SH4ZAM_SPLASH_STEP must be 2, 3 or 4)
+endif
+ENJ_CFLAGS += -DNM_SH4ZAM_SPLASH -DNM_SHZ_SPLASH_STEP=$(NATIVE_SH4ZAM_SPLASH_STEP)
+ifneq ($(NATIVE_SH4ZAM_SPLASH_STEP),$(NATIVE_SH4ZAM_SPLASH_STEP_DEFAULT))
+ENJ_BASENAME := $(ENJ_BASENAME)-shzstep$(NATIVE_SH4ZAM_SPLASH_STEP)
+endif
+else ifneq ($(NATIVE_SH4ZAM_SPLASH),0)
+$(error NATIVE_SH4ZAM_SPLASH must be 0 or 1)
+endif
+ifneq ($(NATIVE_SH4ZAM_SPLASH),$(NATIVE_SPLASH))
+ENJ_BASENAME := $(ENJ_BASENAME)-$(if $(filter 0,$(NATIVE_SH4ZAM_SPLASH)),no)shzsplash
+endif
+ifeq ($(ENJ_AICAFLOW_DIR),)
 ENJ_LDLIBS += $(AICAFLOW_LIB)
+endif
 ENJ_LDFLAGS += -Wl,--wrap=snd_init -Wl,--wrap=snd_shutdown
 # NATIVE_SOUND=0: the same ELF without starting AICAflow (silent; suffix -nosound): an A/B of the sound work.
 ifeq ($(NATIVE_SOUND),0)
@@ -1156,6 +1231,136 @@ ENJ_CFLAGS += -DNM_FENCE_SWEEP=1
 else ifneq ($(NATIVE_FENCE_SWEEP),0)
 $(error NATIVE_FENCE_SWEEP must be 0 or 1)
 endif
+# NATIVE_FAR_LISTS=1 (default 0: the arcade's cell window alone): render-only far lists (include/far_lists.h). The
+# asset set needs the split world packs and courseN-far.dnf of tools/far_blocks.py; a course without its far file
+# draws the window alone. ELF suffix -far.
+NATIVE_FAR_LISTS ?= 0
+ifeq ($(NATIVE_FAR_LISTS),1)
+ENJ_CFLAGS += -DNM_FAR_LISTS=1
+ENJ_BASENAME := $(ENJ_BASENAME)-far
+# NATIVE_FAR_FRAME_FACES=N: far blocks stop once the frame's world faces would pass N (0, the default: no limit).
+NATIVE_FAR_FRAME_FACES ?= 0
+ENJ_CFLAGS += -DNM_FAR_FRAME_FACES=$(NATIVE_FAR_FRAME_FACES)u
+else ifneq ($(NATIVE_FAR_LISTS),0)
+$(error NATIVE_FAR_LISTS must be 0 or 1)
+endif
+# NATIVE_TA_KIB=N (default 512): the TA vertex buffer of a frame, KiB (two sets in VRAM); the models' budget is
+# N-64. 768 with the far blocks: their reserve for the later lists is a worst case about twice what those write, and
+# at 512 it stopped far blocks in frames that had the room (build/nr/ws/STOPS.md). ELF suffix -taN.
+NATIVE_TA_KIB ?= 512
+ifneq ($(NATIVE_TA_KIB),512)
+ENJ_CFLAGS += -DNM_TA_KIB=$(NATIVE_TA_KIB)u
+ENJ_BASENAME := $(ENJ_BASENAME)-ta$(NATIVE_TA_KIB)
+endif
+# NATIVE_FAR_DIRECT=1 (default 0): render-only far blocks from courseN-far.dfd (tools/far_direct.py,
+# include/far_direct.h) drawn by a path of their own; the asset set keeps the unsplit world pack and scenery file. A
+# course without the file draws the window alone. Not with NATIVE_FAR_LISTS=1. ELF suffix -fardirect.
+# NATIVE_FAR_DIRECT_TA=N: the far blocks' TA vertices a frame, most far pixels a face first (default 8192; a safety
+# net: blocks past it are cut and counted).
+# NATIVE_WORLD_SPANS=1 with NATIVE_FAR_DIRECT=1 (the build the spans were tuned in, build/nr/ws/W2.md) has its own
+# hot set: the span writer, the span list callback and its clip path, the per-cell decisions.
+ifeq ($(NATIVE_WORLD_SPANS)$(NATIVE_FAR_DIRECT),11)
+NATIVE_LAYOUT_CONFIG ?= config/hot_layout_spans.tsv
+endif
+NATIVE_FAR_DIRECT ?= 0
+ifeq ($(NATIVE_FAR_DIRECT),1)
+ifeq ($(NATIVE_FAR_LISTS),1)
+$(error NATIVE_FAR_DIRECT=1 replaces NATIVE_FAR_LISTS=1: set one)
+endif
+ENJ_CFLAGS += -DNM_FAR_DIRECT=1
+ENJ_BASENAME := $(ENJ_BASENAME)-fardirect
+NATIVE_FAR_DIRECT_TA ?= 8192
+ENJ_CFLAGS += -DNM_FAR_DIRECT_TA=$(NATIVE_FAR_DIRECT_TA)u
+# NATIVE_FAR_DIRECT_FRAME=B,E,A: per course (Beginner, Expert, Advanced) the TA blocks of a whole frame the far
+# blocks fill up to, by the frame before (0: no such rule); a heavy frame draws its section's best blocks only.
+ifneq ($(NATIVE_FAR_DIRECT_FRAME),)
+ENJ_CFLAGS += -DNM_FAR_DIRECT_FRAME=$(NATIVE_FAR_DIRECT_FRAME)
+ENJ_BASENAME := $(ENJ_BASENAME)-fdframe
+endif
+# Its own hot set (NATIVE_LAYOUT): the far direct writer and its tables among the registration's entries.
+NATIVE_LAYOUT_CONFIG ?= config/hot_layout_fardirect.tsv
+else ifneq ($(NATIVE_FAR_DIRECT),0)
+$(error NATIVE_FAR_DIRECT must be 0 or 1)
+endif
+# NATIVE_DIAG_FAR_OFF=FROM,TO (diagnostic, needs NATIVE_FAR_DIRECT=1): the draw distance Arcade from race tick FROM to TO
+# (render/scene/draw_distance.h; code/render/scene/practice.c switches it as the debug menu would), and a line per switch with
+# what far direct drew before it. Render only: the race's checkpoints stay those of the build without it. ELF suffix
+# -faroffFROM-TO.
+ifdef NATIVE_DIAG_FAR_OFF
+ifneq ($(NATIVE_FAR_DIRECT),1)
+$(error NATIVE_DIAG_FAR_OFF needs NATIVE_FAR_DIRECT=1)
+endif
+NM_COMMA := ,
+NM_FAR_OFF_TICKS := $(subst $(NM_COMMA), ,$(NATIVE_DIAG_FAR_OFF))
+ifneq ($(words $(NM_FAR_OFF_TICKS)),2)
+$(error NATIVE_DIAG_FAR_OFF must be FROM,TO in race ticks)
+endif
+ENJ_CFLAGS += -DNM_DIAG_FAR_OFF_FROM=$(word 1,$(NM_FAR_OFF_TICKS))u -DNM_DIAG_FAR_OFF_TO=$(word 2,$(NM_FAR_OFF_TICKS))u
+ENJ_BASENAME := $(ENJ_BASENAME)-faroff$(word 1,$(NM_FAR_OFF_TICKS))-$(word 2,$(NM_FAR_OFF_TICKS))
+endif
+# NATIVE_DEBUG_MENU=1 (default; 0 builds without it): enDjinn's debug menu (enDjinn/enj_debug_menu.h, enDjinn 81cde40 or
+# later; code/debug_menu.c). Hold both triggers, then Down + X + Y, in the race, the attract or the V.R. demo: the scene
+# holds its frame behind the menu until it closes (every button and trigger released). Its rows: Restart race (in the
+# race, before its results), Race on Beginner/Advanced/Expert (the race, the attract, the V.R. demo: a cold race start
+# there, include/debug_menu.h), the draw distance, Arcade or Enhanced (render/scene/draw_distance.h, with
+# NATIVE_FAR_DIRECT=1), and the steering rows. Never opened, it changes nothing of the game.
+# ENJ_DEBUG_MENU only for 1: enDjinn versions that test it with ifdef take 0 for on. The setting rebuilds enDjinn's
+# objects when it changes (Makefile). ELF suffix -nodebugmenu when 0.
+ifdef NATIVE_TRANSFER_BENCH
+NATIVE_DEBUG_MENU ?= 0
+endif
+NATIVE_DEBUG_MENU ?= 1
+ifeq ($(NATIVE_DEBUG_MENU),1)
+ENJ_DEBUG_MENU := 1
+ENJ_CFLAGS += -DNM_DEBUG_MENU=1
+else ifeq ($(NATIVE_DEBUG_MENU),0)
+ENJ_BASENAME := $(ENJ_BASENAME)-nodebugmenu
+else
+$(error NATIVE_DEBUG_MENU must be 0 or 1)
+endif
+# NATIVE_DIAG_MENU_RACE=TICK,COURSE (diagnostic, needs NATIVE_DEBUG_MENU=1): once, when the first scene the menu could open
+# over (the race of AUTO_START=1, the attract of AUTO_START=attract) reaches its tick TICK, the race the menu's rows ask
+# for (code/practice.c practice_menu_take): COURSE 0, 1 or 2 that course (0 Beginner, 1 Expert, 2 Advanced), r the
+# restart. A checkpoint build then prints the rows of that race alone. ELF suffix -menuraceTICK-COURSE.
+ifdef NATIVE_DIAG_MENU_RACE
+ifneq ($(NATIVE_DEBUG_MENU),1)
+$(error NATIVE_DIAG_MENU_RACE needs NATIVE_DEBUG_MENU=1)
+endif
+NM_COMMA := ,
+NM_MENU_RACE := $(subst $(NM_COMMA), ,$(NATIVE_DIAG_MENU_RACE))
+ifneq ($(words $(NM_MENU_RACE)),2)
+$(error NATIVE_DIAG_MENU_RACE must be TICK,COURSE)
+endif
+$(if $(filter 0 1 2 r,$(word 2,$(NM_MENU_RACE))),,$(error NATIVE_DIAG_MENU_RACE: COURSE must be 0, 1, 2 or r))
+ENJ_CFLAGS += -DNM_DIAG_MENU_RACE_TICK=$(word 1,$(NM_MENU_RACE))u \
+    -DNM_DIAG_MENU_RACE_COURSE=$(if $(filter r,$(word 2,$(NM_MENU_RACE))),-1,$(word 2,$(NM_MENU_RACE)))
+ENJ_BASENAME := $(ENJ_BASENAME)-menurace$(word 1,$(NM_MENU_RACE))-$(word 2,$(NM_MENU_RACE))
+endif
+# NATIVE_WORLD_SPANS=1 (default 0): render-only; the window's cell meshes drawn from courseN-world.dws
+# (tools/world_spans.py, include/world_spans.h) by the far direct writers: no batch, point cache, face queue or stream
+# record for them. Stands alone or with NATIVE_FAR_DIRECT=1; not with NATIVE_FAR_LISTS=1 (split world packs) or
+# NATIVE_FENCE_SWEEP=1. A course without the file takes today's paths. ELF suffix -spans.
+# With the three courses' files the cells have no stream records: NATIVE_WORLD_STREAM_POOL=131072 holds the records of
+# Expert's world objects (the largest mesh's 104,320 bytes; a race used 16 KB) and is what tools/heap_budget.py
+# passes with (build/nr/ws/W1.md).
+NATIVE_WORLD_SPANS ?= 0
+ifeq ($(NATIVE_WORLD_SPANS),1)
+ifeq ($(NATIVE_FAR_LISTS),1)
+$(error NATIVE_WORLD_SPANS=1 needs the unsplit world pack: not with NATIVE_FAR_LISTS=1)
+endif
+ENJ_CFLAGS += -DNM_WORLD_SPANS=1
+# NATIVE_WORLD_SPANS_DEBUG=bits: diagnosis on hardware (model_submission.h NM_WS_DEBUG): 1 no PVR culling under the
+# spans' headers, 2 no cones, 4 every span through the clip path, 8 whole spans by the C writer.
+ifdef NATIVE_WORLD_SPANS_DEBUG
+ENJ_CFLAGS += -DNM_WS_DEBUG=$(NATIVE_WORLD_SPANS_DEBUG)
+ENJ_BASENAME := $(ENJ_BASENAME)-wsdebug$(NATIVE_WORLD_SPANS_DEBUG)
+endif
+ENJ_BASENAME := $(ENJ_BASENAME)-spans
+else ifneq ($(NATIVE_WORLD_SPANS),0)
+$(error NATIVE_WORLD_SPANS must be 0 or 1)
+endif
+# NATIVE_LAYOUT_CONFIG: the hot set the layout places (tools/hot_layout.py).
+NATIVE_LAYOUT_CONFIG ?= config/hot_layout.tsv
 # NATIVE_SMALL_CAR_PX (default 12 since 15 October, the chosen default; 0: off): render-only level of detail for distant
 # opponents (code/render/scene/practice.c, practice_drawn_level, whose C default is the same): an opponent whose body is
 # under N output rows tall is drawn with the level-1 body and level 1's parts; the arcade's detail level and the
@@ -1164,6 +1369,17 @@ NATIVE_SMALL_CAR_PX ?= 12
 $(if $(shell [ "$(NATIVE_SMALL_CAR_PX)" -ge 0 ] 2>/dev/null && echo ok),,$(error NATIVE_SMALL_CAR_PX must be a whole number of rows))
 ENJ_BASENAME := $(ENJ_BASENAME)-smallcar$(if $(filter 0,$(NATIVE_SMALL_CAR_PX)),off,$(NATIVE_SMALL_CAR_PX))
 ENJ_CFLAGS += -DNM_SMALL_CAR_PX=$(NATIVE_SMALL_CAR_PX)
+# NATIVE_FLAT_CAR_PX (default 6 since 19 November, or NATIVE_SMALL_CAR_PX when that is less): under NATIVE_SMALL_CAR_PX
+# rows an opponent is drawn with the level-2 body (textured, no wheel or window meshes), and with the untextured
+# level-1 body only under this many rows; 0 leaves level 1 to the arcade's own level; NATIVE_SMALL_CAR_PX is the one
+# step of before. At most NATIVE_SMALL_CAR_PX. ELF suffix -flatcarM when it is not the default.
+NATIVE_FLAT_CAR_DEFAULT := $(shell [ "$(NATIVE_SMALL_CAR_PX)" -lt 6 ] 2>/dev/null && echo $(NATIVE_SMALL_CAR_PX) || echo 6)
+NATIVE_FLAT_CAR_PX ?= $(NATIVE_FLAT_CAR_DEFAULT)
+$(if $(shell [ "$(NATIVE_FLAT_CAR_PX)" -ge 0 ] 2>/dev/null && [ "$(NATIVE_FLAT_CAR_PX)" -le "$(NATIVE_SMALL_CAR_PX)" ] && echo ok),,$(error NATIVE_FLAT_CAR_PX must be a whole number of rows, at most NATIVE_SMALL_CAR_PX))
+ifneq ($(NATIVE_FLAT_CAR_PX),$(NATIVE_FLAT_CAR_DEFAULT))
+ENJ_BASENAME := $(ENJ_BASENAME)-flatcar$(NATIVE_FLAT_CAR_PX)
+endif
+ENJ_CFLAGS += -DNM_FLAT_CAR_PX=$(NATIVE_FLAT_CAR_PX)
 # NATIVE_COURSE (default 0, Beginner): the course the first race starts on, as the slot 501460 (0 Beginner,
 # 1 Expert, 2 Advanced; include/course_assets.h). The course is a run-time choice (code/practice.c
 # nm_practice_course_select, for the front end); this is only its value at boot. Every course's packs are
@@ -1204,3 +1420,29 @@ ifneq ($(NATIVE_STEER_DEADZONE),12)
 ENJ_BASENAME := $(ENJ_BASENAME)-steerdz$(NATIVE_STEER_DEADZONE)
 endif
 ENJ_CFLAGS += -DNM_STEER_CURVE=$(NATIVE_STEER_CURVE) -DNM_STEER_DEADZONE=$(NATIVE_STEER_DEADZONE)
+# The rumble pack (include/rumble.h, code/drive_board.c): the drive board's command stream (include/drive_board.h, the
+# arcade's bytes, always computed: the queue, the race's update and the scenes' fixed bytes) played on the pack of every
+# controller port that has one (purupuru_rumble_raw, until each pack has taken the power; enDjinn's port list). The mapping is
+# ours: a pull (0x5-, 0x6-) a timed jolt, 0x4- a continuous level, 0x1-..0x3- the level 0, 0x0- and 0x7- everything off
+# (the inspector's pause too); the output is the larger of the jolt and the level.
+#   NATIVE_RUMBLE (default 1): 0 removes the player (no pack is driven); the stream stays. ELF suffix -norumble when 0.
+#   NATIVE_RUMBLE_JOLT_TICKS (default 9): the ticks a pull's jolt lasts, 1..255 (9: 150 ms). ELF suffix -joltN when
+#     not 9.
+#   NATIVE_RUMBLE_FREQ (default 26): the pack's vibration frequency (purupuru freq, 4..59 on most packs), 1..255. ELF
+#     suffix -rfreqN when not 26.
+NATIVE_RUMBLE ?= 1
+NATIVE_RUMBLE_JOLT_TICKS ?= 9
+NATIVE_RUMBLE_FREQ ?= 26
+$(if $(filter 0 1,$(NATIVE_RUMBLE)),,$(error NATIVE_RUMBLE must be 0 or 1))
+$(if $(shell [ "$(NATIVE_RUMBLE_JOLT_TICKS)" -ge 1 ] 2>/dev/null && [ "$(NATIVE_RUMBLE_JOLT_TICKS)" -le 255 ] && echo ok),,$(error NATIVE_RUMBLE_JOLT_TICKS must be a whole number 1..255))
+$(if $(shell [ "$(NATIVE_RUMBLE_FREQ)" -ge 1 ] 2>/dev/null && [ "$(NATIVE_RUMBLE_FREQ)" -le 255 ] && echo ok),,$(error NATIVE_RUMBLE_FREQ must be a whole number 1..255))
+ifeq ($(NATIVE_RUMBLE),0)
+ENJ_BASENAME := $(ENJ_BASENAME)-norumble
+endif
+ifneq ($(NATIVE_RUMBLE_JOLT_TICKS),9)
+ENJ_BASENAME := $(ENJ_BASENAME)-jolt$(NATIVE_RUMBLE_JOLT_TICKS)
+endif
+ifneq ($(NATIVE_RUMBLE_FREQ),26)
+ENJ_BASENAME := $(ENJ_BASENAME)-rfreq$(NATIVE_RUMBLE_FREQ)
+endif
+ENJ_CFLAGS += -DNM_RUMBLE=$(NATIVE_RUMBLE) -DNM_RUMBLE_JOLT_TICKS=$(NATIVE_RUMBLE_JOLT_TICKS) -DNM_RUMBLE_FREQ=$(NATIVE_RUMBLE_FREQ)

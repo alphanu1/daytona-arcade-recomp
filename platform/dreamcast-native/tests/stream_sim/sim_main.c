@@ -32,6 +32,22 @@
  *                       "W tick address h0 h1 h2 h3 luma faces"
  *   SIM_BINDINGS=FILE   per drawn binding: source index triangles argb cmd mode1 mode2
  *   SIM_DEPTH=N         software depth buffer on every Nth frame (0: off)
+ *   SIM_SPANS=FILE.dws  (build_sim.py -DNM_WORLD_SPANS=1) the world spans (include/world_spans.h): the course's file,
+ *                       attached as nm_render_world_attach does; its cell meshes are drawn by sq_ws_submit. Headers with
+ *                       PVR culling are recorded and their triangles that are not clockwise on the screen left out.
+ *                       SIM_SPANS_FACES=FILE.dwf (tools/world_spans.py --faces): the pack face of every strip triangle
+ *                       (without it they are face 0). SIM_SPANS_NO_CONES=1: every cone ignored (the picture must be
+ *                       the same).
+ *   SIM_WINNERS=FILE.gz with SIM_DEPTH: per rasterised frame the tick, the view matrix and per pixel the depth winner,
+ *                       its binding and its written depth (check_span_winners.py compares two runs)
+ *   SIM_WORLD_FRAMES=FILE  per frame: tick, attract, the world's TA vertices, headers, triangles drawn, triangles culled
+ *                       by the PVR's rule, then the world spans' decisions of the frame (sq_ws_stats)
+ *   SIM_LIVE=1          the live specular faces' bindings of each frame (sq_live_update, as the scene calls it); without
+ *                       it they keep the lumas of the load (the reference runs were made so)
+ *   SIM_FAR=FILE.dfd    (build_sim.py -DNM_FAR_DIRECT=1) the far direct file attached (no far block is drawn): the
+ *                       summary gives the reserve the far blocks leave the later lists, now and by the rule before
+ *   SIM_TRIANGLES=TICK:FACE  the triangles pack face FACE submits at TICK, as written, and the frame's view matrix
+ *                       (FACE -1: the face of every world triangle drawn)
  *   SIM_PVR=FILE        model of what the PVR2 has to do per frame (see "PVR
  *                       work model" below): one "P tick=..." line per frame,
  *                       a summary on stdout. SIM_PT_CHUNK=vertices (default
@@ -98,6 +114,7 @@
 #include "render/scene/track_surface.h"
 #include "render/scene/sky.h" /* the real NM_SKY_DEPTH guard */
 #include "shadow_volume.h"
+#include <zlib.h>
 #include "render/scene/damage_bodies.h"
 #define PVR_LIST_OP_POLY 0
 #define PVR_LIST_TR_POLY 2
@@ -271,7 +288,73 @@ static unsigned long long tr_faces,tr_instances,tr_frames,tr_ordered,tr_triangle
 #define SQ_TR_COUNT(faces,instances,vertices) ((void)(tr_faces+=(faces),tr_instances+=(instances),tr_frames+=(faces)!=0, \
     tr_vertices+=(vertices),tr_vertices_max=(vertices)>tr_vertices_max ? (vertices) : tr_vertices_max, \
     tr_faces_max=(faces)>tr_faces_max ? (faces) : tr_faces_max))
+#if NM_WORLD_SPANS || NM_FAR_DIRECT
+#define PVR_CULLING_NONE 0
+#define PVR_CULLING_CCW 2
+#endif
+#if NM_WORLD_SPANS
+/* World spans (model_submission.h, NM_WORLD_SPANS; SIM_SPANS=FILE.dws, SIM_SPANS_FACES=FILE.dwf of tools/world_spans.py
+ * --faces): the far direct writers name the strip triangle a vertex closes; the side file gives its pack face. Headers
+ * with PVR culling are recorded per word (stream_cull) and cleared, so that every header is a binding's. */
+static const uint8_t *sim_ws_stream; static const uint32_t *sim_ws_faces; static uint32_t *sim_pack_to_live; static int sim_ws_indexed;
+static void sim_ws_triangle(const void *strip,unsigned triangle);
+#define FD_TRIANGLE(strip,triangle) sim_ws_triangle((strip),(triangle))
+static unsigned sim_ws_binding=UINT_MAX; /* a live specular span's binding of the frame */
+#define SQ_WS_BINDING(binding) ((void)(sim_ws_binding=(binding)))
+#endif
+static uint8_t *stream_cull;
+static unsigned long long sim_culled_triangles;
+static gzFile winners;
 #include "render/models/model_submission.h"
+#if NM_WORLD_SPANS
+static nm_ws_pack_t sim_ws;
+static void sim_ws_triangle(const void *strip,unsigned triangle) {
+    const nm_fd_strip_t *const s=strip;
+    sim_binding=sim_ws_binding!=UINT_MAX ? sim_ws_binding : s->binding; sim_instance=0; sim_clip=0; sim_polygon=0; sim_face=0;
+    if(!sim_ws_faces) return;
+    const size_t offset=(size_t)((const uint8_t *)strip-sim_ws_stream)+8u+(sim_ws_indexed ? 2u : 16u)*(triangle+2u);
+    const uint32_t face=sim_ws_faces[offset/2u];
+    assert(face);
+    sim_face=sim_pack_to_live[face-1u];
+}
+#endif
+#if NM_FAR_DIRECT
+/* Far direct (model_submission.h, NM_FAR_DIRECT; SIM_FAR=FILE.dfd): the file is attached but no far block is drawn
+ * (the frame tables carry no window bitmap for it); measured is the reserve the far blocks leave the later lists
+ * (sq_fd_later_blocks, after the opaque callbacks) against the rule before it (every punch-through face of every
+ * batch), and what either leaves the far blocks of the frame's TA budget. */
+static nm_fd_pack_t sim_fd;
+static struct { unsigned long long frames,used,now,old,stop_now,stop_old,short_now,short_old; long long least_now,least_old; } sim_reserve={.least_now=1<<30,.least_old=1<<30};
+static unsigned sim_fd_later_old(void) {
+    unsigned faces=SQ_TR_FACES_MAX;
+    for(unsigned s=0;s<2;++s) for(unsigned b=0;b<sq_sources[s].count;++b) {
+        const nm_sq_batch_t *const batch=sq_sources[s].batches+b;
+#if SQ_STREAMS
+        if(batch->stream==SQ_BATCH_STREAM) { faces+=sq_stream_table[batch->mesh-world_draw.pack->meshes].span[1].count; continue; }
+#endif
+#if SQ_CAR_STREAMS
+        if(batch->stream==SQ_BATCH_CAR) { faces+=batch->mesh->face_count-sq_car_meshes[batch->mesh-draw_pack->meshes].cutouts; continue; }
+#endif
+        faces+=batch->prepared ? batch->cutout_count : batch->mesh->face_count;
+    }
+    return 5u*faces;
+}
+static void sim_reserve_frame(void) {
+    const long long budget=NM_DRAW_TA_BYTES/32u,used=(long long)sq_ta_vertices+draw_header_count;
+    const long long now=sq_fd_later_blocks();
+#if NM_WORLD_SPANS
+    const long long old=(long long)sim_fd_later_old()+sq_ws_later_blocks();
+#else
+    const long long old=sim_fd_later_old();
+#endif
+    ++sim_reserve.frames; sim_reserve.used+=(unsigned long long)used; sim_reserve.now+=(unsigned long long)now; sim_reserve.old+=(unsigned long long)old;
+    const long long left_now=budget-used-now,left_old=budget-used-old;
+    if(left_now<sim_reserve.least_now) sim_reserve.least_now=left_now;
+    if(left_old<sim_reserve.least_old) sim_reserve.least_old=left_old;
+    sim_reserve.stop_now+=left_now<8; sim_reserve.stop_old+=left_old<8;
+    sim_reserve.short_now+=left_now<2500; sim_reserve.short_old+=left_old<2500;
+}
+#endif
 #if defined(SIM_HAS_STREAM) && SQ_STREAMS
 static void sim_stream_face_probe(const void *data,const void *record,int rear) {
     const nm_sq_batch_t *batch=data;
@@ -788,6 +871,28 @@ static int setup(const char *assets) {
     oracle_ss_state=calloc(packs[1].header->meshes,1);
     fprintf(stderr,"object super-sampling: %s (%u headers)\n",sq_ss_level ? "on" : "off",sq_ss_header_count);
 #endif
+#if NM_WORLD_SPANS
+    /* As nm_render_world_attach: the course's span file before the stream records (its cell meshes get none). */
+    if(getenv("SIM_SPANS")) {
+        const char *const world=getenv("SIM_WORLD") ? getenv("SIM_WORLD") : "world";
+        const unsigned slot=!strcmp(world,"course1-world") ? 1u : !strcmp(world,"course2-world") ? 2u : 0u;
+        if(!nm_ws_load(&sim_ws,getenv("SIM_SPANS"),slot,stage_build ? stage_build-1u : 0u)) { fprintf(stderr,"world spans: %s refused by the loader\n",getenv("SIM_SPANS")); return 0; }
+        sq_ws_pending=&sim_ws;
+        if(!sq_ws_attach(packs+1)) { fputs("world spans: the file does not fit the world\n",stderr); return 0; }
+        sim_ws_stream=sim_ws.stream; sim_ws_indexed=(sim_ws.flags&NM_FD_INDEXED)!=0;
+        sim_pack_to_live=malloc(((const nm_header_t *)packs[1].data)->faces*4);
+        for(unsigned f=0;f<((const nm_header_t *)packs[1].data)->faces;++f) sim_pack_to_live[f]=UINT32_MAX;
+        for(unsigned f=0;f<packs[1].header->faces;++f) sim_pack_to_live[live_to_pack[f]]=f;
+        if(getenv("SIM_SPANS_FACES")) {
+            FILE *side=fopen(getenv("SIM_SPANS_FACES"),"rb"); assert(side);
+            uint32_t *faces=malloc((size_t)sim_ws.stream_bytes*2u);
+            assert(fread(faces,1,(size_t)sim_ws.stream_bytes*2u,side)==(size_t)sim_ws.stream_bytes*2u && fgetc(side)==EOF);
+            fclose(side); sim_ws_faces=faces;
+        }
+        if(getenv("SIM_SPANS_NO_CONES")) for(unsigned k=0;k<sim_ws.spans;++k) ((nm_ws_span_t *)(void *)sim_ws.span)[k].flags&=(uint16_t)~NM_WS_CONE;
+        fprintf(stderr,"world spans: %u cell meshes, %u spans\n",sim_ws.cells,sim_ws.spans);
+    }
+#endif
 #if defined(SIM_HAS_STREAM) && SQ_STREAMS
     /* As nm_render_world_attach: the prebuilt world streams after every table they are built from.
      * SIM_NO_STREAM=1: none (make NATIVE_SQ_STREAM=0 builds the same renderer without them). */
@@ -797,6 +902,13 @@ static int setup(const char *assets) {
     if(getenv("SIM_STREAM_POOL")) { sq_stream_wanted=0; sq_stream_pool_wanted=(uint32_t)strtoul(getenv("SIM_STREAM_POOL"),NULL,0); }
     if(!getenv("SIM_NO_STREAM") && !sq_stream_prepare(packs+1)) return 0;
     fprintf(stderr,"prebuilt world streams: %s\n",sq_stream_faces ? "on" : "off");
+#endif
+#if NM_FAR_DIRECT
+    if(getenv("SIM_FAR")) {
+        const char *const world=getenv("SIM_WORLD") ? getenv("SIM_WORLD") : "world";
+        const unsigned slot=!strcmp(world,"course1-world") ? 1u : !strcmp(world,"course2-world") ? 2u : 0u;
+        if(!nm_fd_load(&sim_fd,getenv("SIM_FAR"),slot,stage_build ? stage_build-1u : 0u) || !sq_fd_attach(&sim_fd)) { fputs("far direct: the file does not fit the world\n",stderr); return 0; }
+    }
 #endif
 #ifdef SIM_HAS_LIVE
     /* SIM_LIVE_CHECK=N: N view turns through sq_live_update against lighting.h (see live_check); then exit. */
@@ -818,7 +930,7 @@ static int setup(const char *assets) {
     for(unsigned s=0;s<2;++s) { live_header[s]=*packs[s].header; packs[s].header=live_header+s; }
     stream=malloc(STREAM_MAX*sizeof(*stream)); stream_source=malloc(STREAM_MAX);
     stream_face=malloc(STREAM_MAX*4); stream_binding=malloc(STREAM_MAX*2); stream_instance=malloc(STREAM_MAX*4); stream_clip=calloc(STREAM_MAX,1); stream_polygon=calloc(STREAM_MAX,4);
-    stream_ss=calloc(STREAM_MAX,1);
+    stream_ss=calloc(STREAM_MAX,1); stream_cull=calloc(STREAM_MAX,1);
     return stream_ss && stream && stream_source && stream_face && stream_binding;
 }
 
@@ -842,6 +954,8 @@ static void pair_add(uint32_t winner,uint32_t nearest,double ratio) {
     if(ratio>pair_table[slot].ratio) pair_table[slot].ratio=(float)ratio;
 }
 static float *depth_written,*depth_true,*winner_true_depth; static int32_t *winner_written,*winner_true; static uint8_t *top_layer;
+/* 1 where the written winner replaced a triangle of another face at exactly its depth (the stream's order chose). */
+static uint8_t *depth_tie;
 static struct {
     uint64_t pixels,same,car_over_surface,scenery_over_surface,scenery_over_surface_clear,decal_by_layer,decal_lost,tie,other;
     double car_ratio_max,scenery_ratio_max; long frames; uint64_t layered_pixels;
@@ -919,9 +1033,9 @@ static void depth_frame(const dtri_t *tris,unsigned count) {
     fill_frame(tris,count);
     if(!depth_written) {
         depth_written=malloc(n*4); depth_true=malloc(n*4); winner_true_depth=malloc(n*4);
-        winner_written=malloc(n*4); winner_true=malloc(n*4); top_layer=malloc(n);
+        winner_written=malloc(n*4); winner_true=malloc(n*4); top_layer=malloc(n); depth_tie=malloc(n);
     }
-    for(unsigned i=0;i<n;++i) { depth_written[i]=depth_true[i]=0; winner_written[i]=winner_true[i]=-1; top_layer[i]=0; }
+    for(unsigned i=0;i<n;++i) { depth_written[i]=depth_true[i]=0; winner_written[i]=winner_true[i]=-1; top_layer[i]=0; depth_tie[i]=0; }
     /* Opaque list, then punch-through (drawn as covering: texel alpha is not
      * modelled); the translucent list does not decide a winner. */
     for(unsigned pass=0;pass<2;++pass) for(unsigned i=0;i<count;++i) {
@@ -934,7 +1048,11 @@ static void depth_frame(const dtri_t *tris,unsigned count) {
             if(!tri_covers(t,px,py)) continue;
             const float z=(float)(a*px+b*py+c),zt=z/t->scale;
             const unsigned p=(unsigned)y*DW+(unsigned)x;
-            if(z>=depth_written[p]) { depth_written[p]=z; winner_written[p]=(int32_t)i; winner_true_depth[p]=zt; }
+            if(z>=depth_written[p]) {
+                if(z>depth_written[p]) depth_tie[p]=0;
+                else if(winner_written[p]>=0 && (tris[winner_written[p]].face!=t->face || tris[winner_written[p]].source!=t->source)) depth_tie[p]=1;
+                depth_written[p]=z; winner_written[p]=(int32_t)i; winner_true_depth[p]=zt;
+            }
             if(zt>depth_true[p]) { depth_true[p]=zt; winner_true[p]=(int32_t)i; }
         }
     }
@@ -2002,6 +2120,11 @@ int main(int argc,char **argv) {
             if(n<0) { printf("world object reference failed at tick %u (attract %u)\n",head[1],head[2]); return 1; }
             object_checked+=(unsigned)n; object_frames+=n>0; ++object_reference_frames;
         }
+        if(getenv("SIM_TRIANGLES") && (int)head[1]==atoi(getenv("SIM_TRIANGLES")) && kept) {
+            printf("view tick %u:",head[1]); for(unsigned k=0;k<12;++k) printf(" %.9g",(double)view[k]);
+            printf("\nworld instance 0 matrix:"); for(unsigned k=0;k<12;++k) printf(" %.9g",(double)world_instances[0].matrix[k]);
+            putchar('\n');
+        }
         writes=queued=0; sim_path_tick=head[1]; sim_path_last[0]=sim_path_last[1]=NULL;
         if(lod_count) { memset(sim_lod_drawn,NM_REFERENCE_LOD_UNWALKED,lod_count); memcpy(lod_before,sq_lod_state,lod_count); }
         memset(sim_ss_drawn,NM_REFERENCE_LOD_UNWALKED,sizeof sim_ss_drawn);
@@ -2010,6 +2133,11 @@ int main(int argc,char **argv) {
         /* As practice_prepare: the camera's scale before the frame's lists. */
         road_depth_frame(road_table,frames);
         if(road_check && !road_records_check(head[1])) return 1;
+#ifdef SIM_HAS_LIVE
+        /* SIM_LIVE=1: the live specular faces' bindings of the frame, as nm_render_enqueue_objects sets them
+         * (model_renderer.c sq_live_frame) before the frame's batches. Without it they keep the lumas of the load. */
+        if(getenv("SIM_LIVE") && kept && !(world_instances[0].padding[0]&NM_OBJECT_PLACED)) sq_live_update(packs+1,world_instances[0].matrix,sq_emit_records[1]);
+#endif
         assert(sq_prepare_source(0,packs) && sq_prepare_source(1,packs+1));
         assert(sq_queue_objects(boundaries,head[5],head[6]));
         /* The idle wait before the registration: the record cache's step (sq_stream_idle). */
@@ -2018,18 +2146,36 @@ int main(int argc,char **argv) {
 #endif
         uint64_t frame_stats[2][S_COUNT]={{0}};
         for(unsigned pass=0;pass<3;++pass) for(unsigned q=0;q<queued;++q) {
+#if NM_FAR_DIRECT
+            if(pass==1 && !q && sq_fd) sim_reserve_frame(); /* the opaque list is done: where the far blocks' opaque spans would be written */
+#endif
             if(queue[q].list!=lists[pass]) continue;
             if(queue[q].call==sq_submit_translucent) {
                 /* The car effects' smoke (model_submission.h, "Translucent effects"): one callback, no batch. */
                 current_source=0; const unsigned before=writes;
                 sq_submit_translucent(queue[q].data); assert(!sq_failed);
-                for(unsigned i=before;i<writes;++i) stream_ss[i]=0;
+                for(unsigned i=before;i<writes;++i) { stream_ss[i]=0; stream_cull[i]=0; }
                 for(unsigned i=before;i<writes;++i) if(stream[i].vertex.flags<PVR_CMD_VERTEX && ((stream[i].header.cmd>>24)&7)!=SQ_TR_LIST) {
                     printf("stream check: tick %u header %u of the translucent callback names list %u\n",head[1],i,(unsigned)((stream[i].header.cmd>>24)&7));
                     return 1;
                 }
                 continue;
             }
+#if NM_WORLD_SPANS
+            if(queue[q].call==sq_ws_submit) {
+                current_source=1; const unsigned before=writes;
+                sq_ws_submit(queue[q].data); assert(!sq_failed);
+                for(unsigned i=before;i<writes;++i) {
+                    stream_ss[i]=0; stream_cull[i]=0;
+                    if(stream[i].vertex.flags>=PVR_CMD_VERTEX) continue;
+                    if(((stream[i].header.cmd>>24)&7)!=lists[pass]) { printf("stream check: tick %u world span header names another list\n",head[1]); return 1; }
+                    stream_cull[i]=(uint8_t)((stream[i].header.mode1>>27)&3u);
+                    stream[i].header.mode1&=~(UINT32_C(3)<<27);
+                    if(stream_cull[i]) stream_cull[i]=1; /* a binding's header carries no culling: checked by the canon lookup */
+                }
+                continue;
+            }
+#endif
             const int opponents=queue[q].call==sq_submit_opponents;
             current_source=opponents ? 0 : ((nm_sq_batch_t *)queue[q].data)->source;
             const unsigned opponent_pass=opponents ? (unsigned)((unsigned *)queue[q].data-draw_lists) : 0;
@@ -2043,7 +2189,7 @@ int main(int argc,char **argv) {
                 /* A super-sampled object's header: the binding's with the TSP bit (sq_ss_batch); the bit is recorded
                  * and cleared, so that the header is found among the bindings' (the reference checks the bit). */
                 for(unsigned i=before;i<writes;++i) {
-                    stream_ss[i]=0;
+                    stream_ss[i]=0; stream_cull[i]=0;
 #ifdef SIM_HAS_SS
                     if(stream[i].vertex.flags<PVR_CMD_VERTEX && (stream[i].header.mode2&SQ_TSP_SUPER_SAMPLE)) {
                         stream_ss[i]=1; stream[i].header.mode2&=~SQ_TSP_SUPER_SAMPLE; }
@@ -2091,7 +2237,7 @@ int main(int argc,char **argv) {
         static struct { unsigned face,instance,clipped,w,h; pix_vertex_t v[3]; } *pix_tris; static unsigned pix_tri_count;
         if(pix_faces && !pix_tris) pix_tris=malloc(STREAM_MAX*sizeof(*pix_tris));
         pix_tri_count=0;
-        int header_pending=0;
+        int header_pending=0; unsigned frame_culled=0;
         const int oracle=getenv("SIM_ORACLE")!=NULL;
         if(oracle && !oracle_fast) { oracle_fast=malloc(STREAM_MAX*sizeof(*oracle_fast)); oracle_reference=malloc(STREAM_MAX*sizeof(*oracle_reference)); oracle_order=malloc(STREAM_MAX*4); }
         static uint8_t texture_seen[2][4200],bank_seen[64]; memset(texture_seen,0,sizeof texture_seen); memset(bank_seen,0,sizeof bank_seen);
@@ -2121,6 +2267,14 @@ int main(int argc,char **argv) {
               if(p->z>stream_reach[2]) stream_reach[2]=p->z; }
             if(!vertices) first=i;
             ++vertices;
+            if(vertices>=3 && stream_cull[header_at]) {
+                /* Under a header with PVR culling: a triangle that is not clockwise on the screen (y down) is not drawn
+                 * (model_submission.h, sq_fd_hardware_check: the direction on hardware). */
+                const unsigned t=vertices-3;
+                const pvr_vertex_t *a=&stream[first+t+(t&1)].vertex,*b=&stream[first+t+!(t&1)].vertex,*c=&stream[i].vertex;
+                const double area=((double)b->x-a->x)*((double)c->y-a->y)-((double)c->x-a->x)*((double)b->y-a->y);
+                if(!(area>0)) { ++sim_culled_triangles; ++frame_culled; goto culled; }
+            }
             if(vertices>=3) {
                 const unsigned t=vertices-3;
                 const unsigned corners[3]={first+t+(t&1),first+t+!(t&1),i};
@@ -2147,6 +2301,12 @@ int main(int argc,char **argv) {
                         assert(stream_instance[corners[v]]==o->instance);
                         o->v[v][0]=p->x; o->v[v][1]=p->y; o->v[v][2]=p->z; o->v[v][3]=p->u; o->v[v][4]=p->v; }
                 }
+                /* SIM_TRIANGLES=TICK:FACE (pack face): the triangles a world face submits in a frame, as written. */
+                { static int want_tick=-2,want_face; if(want_tick==-2) { want_tick=-1; if(getenv("SIM_TRIANGLES")) sscanf(getenv("SIM_TRIANGLES"),"%d:%d",&want_tick,&want_face); }
+                  if(s && (int)head[1]==want_tick && want_face<0) printf("drawn tick %u face %u\n",head[1],(unsigned)live_to_pack[face_index]); /* FACE -1: every face drawn */
+                  if(s && (int)head[1]==want_tick && (int)live_to_pack[face_index]==want_face)
+                      for(unsigned v=0;v<3;++v) { const pvr_vertex_t *p=&stream[corners[v]].vertex;
+                          printf("triangle tick %u face %d binding %u clip %u: %.9g %.9g %.9g  %.9g %.9g %08x\n",head[1],want_face,binding,(unsigned)stream_clip[corners[v]],(double)p->x,(double)p->y,(double)p->z,(double)p->u,(double)p->v,(unsigned)p->argb); } }
                 dtri_t *d=dtris+count; d->source=(uint8_t)s; d->list=(uint8_t)list; d->layer=face->layer; d->face=face_index;
                 d->surface=s && world_draw.surface[binding];
                 d->stage=s ? (uint8_t)(packs[1].materials[face->material].padding[0]&NM_SCENERY_STAGE_MASK) : 0;
@@ -2205,9 +2365,11 @@ int main(int argc,char **argv) {
                 }
                 ++count;
             }
+            culled:
             if(stream[i].vertex.flags==PVR_CMD_VERTEX_EOL) { assert(vertices>=3); vertices=0; ++frame_stats[s][S_STRIPS]; ++strip_serial; }
         }
-        assert(!vertices && count==draw_count);
+        assert(!vertices && count+frame_culled==draw_count);
+        draw_count=count;
         if(oracle) {
             for(unsigned i=0;i<count;++i) oracle_order[i]=i;
             qsort(oracle_order,count,4,oracle_order_compare);
@@ -2389,9 +2551,48 @@ int main(int argc,char **argv) {
             char want[32]; snprintf(want,sizeof want,",%u,",head[1]);
             if(strstr(getenv("SIM_COLOR_TICKS"),want)) colour_frame(dtris,count,head[1],getenv("SIM_COLOR"));
         }
+        /* SIM_WORLD_FRAMES=FILE: per frame the world's TA vertices, headers, triangles drawn and culled by the PVR, and
+         * the world spans' decisions (model_submission.h, sq_ws_stats). */
+        { static FILE *world_frames; static int world_frames_checked;
+          if(!world_frames_checked) { world_frames_checked=1; if(getenv("SIM_WORLD_FRAMES")) { world_frames=fopen(getenv("SIM_WORLD_FRAMES"),"w"); assert(world_frames); } }
+          if(world_frames) {
+              fprintf(world_frames,"%u %u %llu %llu %llu %u",head[1],head[2],(unsigned long long)frame_stats[1][S_VERTICES],(unsigned long long)frame_stats[1][S_HEADERS],
+                  (unsigned long long)frame_stats[1][S_TRIANGLES],frame_culled);
+#if NM_WORLD_SPANS
+              static __typeof__(sq_ws_stats) before;
+              fprintf(world_frames," %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",(unsigned long long)(sq_ws_stats.cells-before.cells),
+                  (unsigned long long)(sq_ws_stats.visited-before.visited),(unsigned long long)(sq_ws_stats.cone-before.cone),
+                  (unsigned long long)(sq_ws_stats.outside-before.outside),(unsigned long long)(sq_ws_stats.whole-before.whole),
+                  (unsigned long long)(sq_ws_stats.clipped-before.clipped),(unsigned long long)(sq_ws_stats.vertices-before.vertices),
+                  (unsigned long long)(sq_ws_stats.clip_vertices-before.clip_vertices),(unsigned long long)(sq_ws_stats.headers-before.headers),
+                  (unsigned long long)(sq_ws_stats.groups-before.groups));
+              fprintf(world_frames," %llu %llu %llu %llu %llu %llu",(unsigned long long)(sq_ws_stats.clip_strips-before.clip_strips),
+                  (unsigned long long)(sq_ws_stats.clip_whole-before.clip_whole),(unsigned long long)(sq_ws_stats.clip_out-before.clip_out),
+                  (unsigned long long)(sq_ws_stats.clip_cut-before.clip_cut),(unsigned long long)(sq_ws_stats.clip_tested-before.clip_tested),
+                  (unsigned long long)(sq_ws_stats.bounds-before.bounds));
+              before=sq_ws_stats;
+#endif
+              fputc('\n',world_frames);
+          } }
         image_digest=0;
         if(depth_step && !(frames%depth_step)) {
             depth_frame(dtris,count);
+            /* SIM_WINNERS=FILE.gz: per sampled frame the tick, the view matrix, and per pixel the depth winner (pack
+             * face + 1, world << 24, punch-through << 25, an equal-depth tie << 26), its binding and its written depth. */
+            { static int winners_checked; static uint32_t *ids; static uint16_t *bindings;
+              if(!winners_checked) { winners_checked=1; if(getenv("SIM_WINNERS")) { winners=gzopen(getenv("SIM_WINNERS"),"wb1"); assert(winners);
+                  ids=malloc(DW*DH*4); bindings=malloc(DW*DH*2); } }
+              if(winners) {
+                  for(unsigned p=0;p<DW*DH;++p) {
+                      if(winner_written[p]<0) { ids[p]=0; bindings[p]=0; continue; }
+                      const dtri_t *w=dtris+winner_written[p];
+                      ids[p]=1u+(w->source ? live_to_pack[w->face] : w->face)+((uint32_t)w->source<<24)+((uint32_t)(w->list==PVR_LIST_PT_POLY)<<25)+((uint32_t)depth_tie[p]<<26);
+                      bindings[p]=w->binding;
+                  }
+                  gzwrite(winners,&head[1],4); gzwrite(winners,view,48);
+                  gzwrite(winners,ids,DW*DH*4); gzwrite(winners,bindings,DW*DH*2); gzwrite(winners,depth_written,DW*DH*4);
+              }
+            }
             const char *ticks=getenv("SIM_IMAGE_TICKS");
             char want[32]; snprintf(want,sizeof want,",%u,",head[1]);
             if(ticks && getenv("SIM_IMAGE_DUMP") && strstr(ticks,want)) {
@@ -2680,6 +2881,18 @@ int main(int argc,char **argv) {
     road_depth_summary(frames);
 #if defined(SIM_HAS_STREAM) && SQ_STREAMS
     sq_stream_report();
+#endif
+    if(winners) gzclose(winners);
+#if NM_FAR_DIRECT
+    if(sim_reserve.frames) printf("far direct reserve for the later lists, TA blocks a frame (budget %u): opaque lists used avg %llu; reserve now avg %llu, "
+        "before avg %llu; left for the far blocks at least %lld now, %lld before; frames with nothing left %llu now, %llu before; "
+        "with fewer than 2,500 blocks left %llu now, %llu before (of %llu frames)\n",(unsigned)(NM_DRAW_TA_BYTES/32u),sim_reserve.used/sim_reserve.frames,
+        sim_reserve.now/sim_reserve.frames,sim_reserve.old/sim_reserve.frames,sim_reserve.least_now,sim_reserve.least_old,
+        sim_reserve.stop_now,sim_reserve.stop_old,sim_reserve.short_now,sim_reserve.short_old,sim_reserve.frames);
+#endif
+#if NM_WORLD_SPANS
+    sq_ws_report();
+    printf("world spans: %llu triangles culled by the PVR's rule\n",sim_culled_triangles);
 #endif
     fclose(out); if(faces_out) fclose(faces_out);
     return 0;

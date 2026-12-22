@@ -121,6 +121,6 @@ if 'sq_ss_prepare' in text: defs=['-DSIM_HAS_SS']+defs
 if 'sq_live_prepare' in text: defs=['-DSIM_HAS_LIVE']+defs
 cmd=['cc','-std=c11','-O2','-g','-fno-fast-math','-ffp-contract=off','-Wno-unused-function','-Wno-unused-variable',
      '-DNATIVE_DIRECT_SQ','-DENJ_XSCALE=1','-DNM_HOST_BAKED_WORLD',*defs,'-I',str(out/'tagged'),'-I',str(out),'-I',str(here),'-I',str(root/'include'),'-I',str(root/'tests'),str(here/'sim_main.c'),
-     *[str(root/'code'/n) for n in ('geometry.c','meshpack.c','material_pack.c','render/models/scenery_camera.c','render/scene/track_surface.c','render/scene/damage_bodies.c')],
+     *[str(root/'code'/n) for n in ('geometry.c','meshpack.c','material_pack.c','render/models/scenery_camera.c','render/scene/track_surface.c','render/scene/damage_bodies.c','world_spans.c','far_direct.c')],
      '-lm','-lz','-o',str(out/name)]
 subprocess.run(cmd,check=True); print('built',out/name)

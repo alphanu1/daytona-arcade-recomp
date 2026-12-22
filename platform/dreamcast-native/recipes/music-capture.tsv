@@ -1,0 +1,52 @@
+# How vgmrips recorded each track of its Daytona USA (Sega Model 2) pack, for tools/render_music.cpp
+# (recipes/build_music.sh --from-rom); measured by tools/calibrate_music.py against the pack with the program
+# recompiled by m2sndrecomp --cycles, 22 December 2026.
+# Timings only: no game data. command: the low byte of the sequence start ae10xx (include/audio/music_map.h);
+# delay: sound-board samples between the boot burst and the command (the music timer's phase and the percussion
+# pulse's); rotate: the voice the round-robin allocation had reached; origin: the log sample of the command;
+# total, loop: the log's length and loop point in samples (0: none); title: the pack's.
+t01	08	900	0	647	2432727	0	Let's Go Away (Advertisement)
+t02	01	801	0	579	1282405	0	Start Your Engines
+t03	07	1542	0	504	11858624	687835	The King of Speed
+t04	04	69	0	404	9480804	580318	Let's Go Away
+t05	09	547	0	538	11095560	1276879	Sky High
+t06	0e	1387	0	595	9752443	332106	Pounding Pavement
+t07	06	1724	0	609	323536	0	Breakdown
+t08	03	1174	0	607	366361	0	Bitchin'
+t09	0a	1581	0	670	413332	0	Check It Out!
+t10	11	1369	0	603	333197	0	Sweat
+t11	0c	454	0	598	1424222	0	Rolling Start
+t12	0b	1772	0	631	1454493	0	Dreaming of Daytona USA
+t13	0d	1461	0	349	1431656	0	Could You Fly
+t14	12	284	0	572	1498637	0	Pounding Pavement (reprise)
+t15	02	1369	0	639	355793	0	G,A,M,E,O,V,E,R
+t16	05	236	0	7728	1005484	0	David Goes To Victory Lane
+t17	10	1213	0	660	216402	0	A.B (After Burner)
+t18	13	1548	20	1715	275215	0	EXN (Exhaust Note)
+t19	14	377	17	623	468262	0	G.F (Galaxy Force)
+t20	15	944	0	626	306954	0	GLC (G-Loc)
+t21	16	897	17	618	261773	0	GPR (GP Rider)
+t22	17	1769	22	653	324387	0	H.O (Hang On)
+t23	18	947	2	652	291212	0	ORS (OutRunners)
+t24	19	666	8	655	199147	0	O.R (OutRun)
+t25	1a	87	21	645	377066	0	P.D (Power Drift)
+t26	1b	678	27	620	404039	0	R.M (Rad Mobile)
+t27	1c	1381	19	629	260917	0	S.C (Stadium Cross)
+t28	1d	717	10	624	276244	0	S.F (Strike Fighter)
+t29	1e	1255	20	650	250150	0	S.H (Space Harrier)
+t30	20	1488	15	-3918	234488	0	SMG (Super Monaco GP)
+t31	21	1079	2	683	246272	0	TOR (Turbo OutRun)
+t32	22	643	18	877	371259	0	V.F (Virtua Fighter)
+t33	23	873	20	674	352065	0	V.R (Virtua Racing)
+t34	24	962	6	2011	283199	0	SHO (Super Hang On)
+t35	25	1566	19	614	252507	0	VMO (Vermilion)
+t36	27	194	2	681	322357	0	E.R (Enduro Racer)
+t37	28	1198	16	730	354801	0	T.B (Thunder Blade)
+t38	29	1312	10	681	205599	0	QTT (Quartet)
+t39	2a	693	20	702	306646	0	SDI (S.D.I.)
+t40	26	864	3	617	120329	0	F.Z (Fantasy Zone)
+t41	2e	1694	25	651	475228	0	Let's Go Away (hidden)
+t42	2d	1124	1	633	478720	0	Pounding Pavement (hidden)
+t43	2f	1802	23	655	469410	0	Sky High (hidden)
+t44	2c	1724	27	612	773343	0	The King of Speed (hidden)
+t45	2b	690	0	654	1432632	0	Awaiting Your Entry

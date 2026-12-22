@@ -197,6 +197,32 @@ Music through AICAflow (since 15 October; effects and voices not yet: see
 "Sound"). Scenery and sky are back as build stages, see below. Stage 6 (the
 default) runs on hardware: see "Current state".
 
+## Splash at power-on (8 December; built, not yet run on hardware)
+
+`NATIVE_SPLASH=1` (default of a build that starts in the attract and is not a
+test build; `local.cfg.mk` lists them; 0 compiles and links nothing of it):
+AICAflow's splash screen (`driver/splash` at the pin, `include/boot_splash.h`,
+`code/boot_splash.c`) plays first. Start-up with it:
+
+1. `nm_sound_start`: AICAflow and its asset table; `nm_sfx_reserve`: the
+   effects' engine table and directory in the heap (sizes from `race.dsx`),
+   where `nm_sound_init` allocates them without the splash.
+2. As before, on the updater's thread: profile and capture pools, the scene
+   loader's thread, `drive.dnd`, the VMU's save.
+3. `nm_boot_splash`: the scene loader's job `practice_boot_load` (the attract's
+   2D layer, course 0's packs, the attract's first scene as the title preloads
+   it) runs in the idle waits of the splash's frames; the logo holds until it
+   is done. No AICAflow call in the job.
+4. After the splash: the PVR's fog registers and background colour restored,
+   one empty frame, `nm_sound_init` (the effects' bank and flows), then
+   `nm_attract_mode_start` as before (the advertisement music loads there).
+
+The heap's long-lived blocks keep their order; the advertisement's load (its
+staging and, with a phrase pack, that pack's directory) now follows the
+attract scene's, as in every later attract loop. To prove on hardware: the
+heap report after the attract's load against a `NATIVE_SPLASH=0` build, the
+sound after the splash, the black pause between splash and cinematic.
+
 ## Current state (16 October)
 
 Defaults (`platform/dreamcast-native/local.cfg.mk`; details in "Build and hardware"):
@@ -236,6 +262,94 @@ music pack on `music-handoff` reproduces every delivered output, 2,174 of
 check, disk); on integrate2 the same, 2,174 of 2,174 rows
 (`build/dc-native-int2.recipe`, "16 October").
 `run_hw.sh` records video only with `VIDEO=1` (the disk filled up).
+
+### 3 November: the drive board's command stream and the rumble pack (branch rumble)
+
+The bytes the original sends to the force-feedback drive board (the I/O board's byte 0x11, 01c00022), made as the
+program makes them, and played on a Dreamcast rumble pack. No gameplay state is read in a new way or written.
+
+- **The stream** (`include/drive_board.h`): the queue 502900 (256-byte ring, a zero slot is empty), write and send
+  indices 5028fe/5028ff, the last byte with a nonzero type 5028fd (the dedup) and the signed counter 5028fc (grass
+  pulse, kerb hold-off), zero from power-on and never reset (1ab44 clears only ring and indices, at boot); the sender
+  1abbc, one byte an iteration after the object chain; the race update 1a470, a priority chain over the player's
+  contact side +27d, crash timer +c8, input inhibit +d4/+d5 (the `lda 0xff90` compare never matches: only direction
+  +1 queues 0x27), wall spin +ec and scrape +99/+ed, front wheels' masks +1ba/+1bc (kerb bit 8, grass bits 2-3, the
+  0x43/0x33 pulse 20 on, 13 off) and the speed index +18 (0x27..0x20 below 64, then 0x38 | (v - 63) >> 6: the steps
+  are at 63 + 64k, 0x38 again from 575); 3a58's 0x70 | 3b7c[course] | 3b80[transmission], 0x07, 0x10 in phase 21; the
+  fixed bytes of 197c (2: 01), 1e5c (6: 01), 2b0c (17: 03), 3008 (19: 07), 4328 (23: 09), 4110 (25: 09), 4b40 (29: 08).
+  The race calls it once a tick, out of line (`race_scene.h` nm_race_scene_drive, after nm_race_start_signal, before
+  the movement: entry 10 of the chain, between the start signal 504900 and the player 504e00), through
+  `nm_race_scene_t.drive` (the last member; bound after the start, NULL in the demo, the attract and every host tool
+  that does not ask for it). Phase 21's and 23's bytes are pushed there too: nothing else pushes in those iterations.
+- **The console** (`code/drive_board.c`, outside the LTO unit, -Os): one queue from power-on; `nm_drive_stream_phase`
+  where each phase handler runs and `nm_drive_stream_ticks` once an iteration in every scene: the attract's entry
+  (phase 2 and the scene start), the cinematic, the V.R. demo (6, its ticks, 8; a build without the demo counts its
+  836), the title (its ticks, 10, the credit's), the game start (12, 17), the select, the race entry (19), the race, the
+  podium, the results (25 in `result_field_tick`, out of `nm_results_update`'s fingerprinted body), phase 29 and the
+  name entry. `test_title_mode.py`, `test_select_mode.py`, `test_name_mode.py`, `test_results_phase.py`,
+  `test_track_surface.py` and `test_inspect_pause.py` stub the calls and check one send an iteration against the
+  counter. At the run's end: "Native drive board: N bytes sent (FNV-1a H); rumble pack commands M".
+- **The rumble player** (`include/rumble.h`, ours): 0x5-/0x6- level n a jolt of power min(n, 7), at least 1, for
+  NATIVE_RUMBLE_JOLT_TICKS (default 9, 150 ms); 0x4- n the continuous level min(n, 7); 0x1-..0x3- the level 0; 0x0-,
+  0x7- (and any other type) stop everything; the inspector's pause too. Output max(jolt, level), to every port with a
+  pack until that pack has taken it (`purupuru_rumble_raw`: cont 1, motor 1, fpow, freq NATIVE_RUMBLE_FREQ default 26,
+  inc 0; power 0 the stop word, motor 1 only). Not through enDjinn's rumble queue: KOS refuses a frame (MAPLE_EAGAIN)
+  while the pack's previous one is unanswered and enDjinn drops a refused effect, so a lost stop could leave a pack
+  running; here each port keeps the power its pack took and the next tick tries again, and a port without a pack
+  counts as standing (a pack plugged in later gets the power). At the run's end the stop is tried until every pack
+  took it (10 tries, 200 ms); the end line counts the refusals. NATIVE_RUMBLE=0 removes the player (ELF suffix -norumble), the stream stays. `tests/test_rumble.c`
+  (make check, CTest `native_rumble`): 287 checks of the player and of the queue's rules.
+- **The check** (`tests/test_drive_lockstep.py`; recipe step `drive_lockstep`; CTest `native_drive_lockstep`, cache
+  variable NATIVE_DRIVE_TEST_TRACES, 77 without traces): `m2segment --trace-drive` (`tools/trace_drive.hpp`) writes each
+  byte the original wrote with the 5010b0 of its iteration (taken at the call after 1abbc's entry; a byte outside the
+  sender is "direct": power-on's 0xff of 1bf08); `trace_attract_native` and `trace_race_native` take `--drive` and
+  carry the queue in the chain state (`tests/drive_trace.h`, `tests/game_chain.h`); the test chains them as
+  test_games_lockstep.py does, from power-on through every game, the last game's name entry and the attract after it to
+  the run's last iteration. 20 runs (games-A..J, inputs-damage-A, C, E..H, inputs-manual, inputs-advanced-finish,
+  inputs-expert-finish, inputs-advanced-timeout): every byte the original sent, 3,337 bytes in 28 games and their
+  attracts, at the same iteration, 0 differing; the recipe step runs six of them (games-C, games-J, inputs-damage-E,
+  inputs-manual, inputs-advanced-finish, inputs-expert-finish: 1,366 bytes). The comparison catches what it should: the
+  inhibit compare changed (0x0190 to 0x0191) loses damage-E's 0x27 at 3531; the last byte not carried into games-C's
+  second race adds its grid's 0x27 at 10129. About 6 s for the seven runs' harnesses; each reference run 1-3 minutes
+  and 80-240 MB of race trace (deleted after use).
+- **A cold race entry** (`trace_race_native --drive` without `--frontend`, and an AUTO_START=1 console build: stats,
+  controller): the race starts with an empty queue and the cold start's contact side 0, so tick 0 queues 0x64 where
+  the original (side from the attract's pool) queues 0x27; the rest of the fast race is the original's (114 of 115
+  bytes). The stats ELF should print "Native drive board: 114 bytes sent (FNV-1a 09cd968d)" (the harness: "drive
+  board: 114 bytes sent (FNV-1a 09cd968d) before phase 29's iteration"; the scripted run ends there).
+- **Size and layout** (make check of the stats and play ELFs: 81 PASS lines, the base's 80 and the rumble check's, and
+  the 5 known FAIL lines; hot layout 160 of 160 in all five benchmark ELFs): .text +1,792 bytes (stats 841,732 ->
+  843,524, play 849,892 -> 851,684), under the 8 KiB step of "Where the statics sit" (31 October) with 252 bytes to
+  spare in stats, 284 in play, 316 in stats-attract. .rodata, .data and .bss are build/late.recipe's symbol for symbol
+  (from a worktree path of the same length, below): the stream adds no initialised data and no .rodata (the end line's
+  text in .text, `-fno-tree-switch-conversion` for drive_board.o, 3b7c/3b80 as arithmetic), and drive_board.o's .bss
+  goes last in .bss, in the padding before the heap (`@bss_last` in config/hot_layout.tsv, tools/hot_layout.py). The
+  first version (a17b725) moved .data and .bss by 256 bytes: its .rodata grew 252. Once the unit grew, GCC stopped
+  inlining `nm_spin_smoke_tick` into the stats ELF's practice_update (a 2,192-byte partial outline, past the step, the
+  heap budget failed): it is always_inline now (car_effects.h); pinning nm_spin_smoke_source too outlined
+  nm_spin_smoke_step instead, so that stays GCC's.
+- **The checkout's path is in the layout.** model_submission.h's and SH4ZAM's file:line strings (29 in an ELF) hold the
+  worktree's absolute path, so a path two characters longer gives .rodata 116-128 bytes more and moves .data and .bss
+  with it (`dc-native-rumble.wt` against `dc-native-late.wt`; also why the offer branch's ELFs had 17 data symbols 8
+  bytes off, 31 October). Compare layouts only between builds from paths of the same length; a -fmacro-prefix-map would
+  end it but moves every static once.
+- **Which enDjinn.** build/late.recipe and build/offer3.recipe were built against a local enDjinn checkout, which
+  has been on feature/vmu-save since 25 October (8cccf34 plus runtime FSAA and VMU saves, without 725f8b1's late-frame
+  pacing and hold-frame); the offer branch pins 725f8b1 (scripts/fetch_endjinn.sh there). So the hardware numbers of
+  31 October are of that enDjinn, not of the pin. This branch's final ELFs use the same checkout as the reference.
+- **Hardware, 4 November** (recipes/FULL_COURSE_BENCHMARKS.md): checkpoints 0 differing on all three courses; late
+  frames Beginner 1 (tick 4594), Advanced 0, Expert 1 (tick 3543), attract 0, against the reference's 2, 0, 0, 0. The
+  stream's line as on the host (Beginner 114 bytes, 09cd968d), 86, 102 and 150 pack commands, none refused. Expert's
+  ticks 3543-3545 are the frame late-frames brought just under: the reference ELF ran 0 late the same evening, every
+  build of this branch 1 (the first version twice, the statics fixed, the final). Its race updater mean is 80 us lower
+  and registration 53 us higher (their sum 27 us lower), so the stream costs nothing measurable; the non-hot code after
+  it, placed by GCC, decides that frame. Not pursued: placing code for one marginal frame.
+- **Not done.** The pack's feel: frequency 26 and the 9-tick jolt are guesses to try. The test mode: the original reboots
+  after it (0xff, ring cleared, last and counter kept); the native settings screen leaves the queue as it is. The debug
+  menu's race restart (native only; B's session reset until 22 Dec) starts its race like a cold entry (0x64 on its
+  first tick: a jolt). The drive
+  board's own meaning of the types and of the 0x0- and 0x7- bytes stays unknown (only its program, EPR-16488, or a
+  cabinet can tell).
 
 ### 31 October: the last late frames (branch late-frames)
 
@@ -1145,11 +1259,16 @@ reference traces), host build `build/dc-native-rules.host/`, ELFs `build/dc-nati
   boot every table, slot and time-attack word equals the native defaults; after the fast race the original's
   tables equal the defaults with its record inserted (slot 0, 9252).
 - Save: `include/save_data.h` (payload "DNRS" v1, 1812 bytes, CRC-32; VMS file DAYTONA93NAT, 5 blocks, our own
-  icon, header CRC as vmu_pkg_build), `save_store.c` (load/write through card operations: no VMU, empty, full,
+  icon: since December a low 90s stock car from the side, a table of palette characters in save_data.c; header CRC as
+  vmu_pkg_build), `save_store.c` (load/write through card operations: no VMU, empty, full,
   damaged, truncated, faults; a card that already holds a save gets the session's new records merged in, so a VMU
   put in after the boot or swapped keeps its own records), `game_save.c` (live state; KOS vmufs; the write runs on
   a KOS thread, requested by name_mode.c before the title and by the settings screen; boot load in nm_practice_run
   before the title). `tests/test_game_save.c` (make check) runs it all against a fake VMU.
+- Payload v2 (December): the debug menu's draw distance, steering curve (tenths, 10..40) and dead zone (0..40) in
+  v1's reserved bytes 13..15, same size; v1 saves load with their records and settings, those three at the factory
+  values (Enhanced, the build's 2.0 and 12). Applied at boot only in builds that register the menu
+  (nm_debug_menu_settings_boot, and only from a loaded save); scripted builds never read the card.
 - Settings screen (proposal until an options menu exists): at the title hold both triggers and press START.
   DIFFICULTY, ADVERTISE SOUND, CLEAR RECORDS (A twice), EXIT, the VMU's state; START/EXIT saves, B cancels.
   `tests/test_settings_mode.py`.
@@ -1284,7 +1403,7 @@ transmission).
   3,145,728; combo as delivered 3,181,184; the hoods cost 92 KB).
 - Pad (proposal): D-pad up/right/down/left = VR1..VR4 held, Y = next view,
   START held keeps the view; A/X shift; START+B toggles the inspector
-  (B alone: session reset).
+  (B alone did a session reset until 22 Dec; the debug menu's Restart race since).
 - Render cost (stream simulator, fill.sim's calibrated model, fast race drawn
   from each view): VR1 8.64 ms mean / 12.49 max, VR2 10.07 / 13.55, VR3
   10.33 / 13.81, VR4 10.31 / 13.67. The close views cost less (no player car,
@@ -2852,3 +2971,52 @@ gameplay field moved: nm_race_scene_t has `accel` at its end, for the hint only.
   every asset from `/cd/`, the loader's reads outside its slices and the music's worker under slower reads (about 3.3
   times dcload). Without NATIVE_DISC the ELF is byte for byte the recipe's. Not proven: a GD-ROM's seeks, the build
   without the console (dbgio null), IP.BIN and 1ST_READ: a burned CD-R or an ODE.
+
+## SH4ZAM's boot splash (22 December 2026, branch shz-splash)
+
+A third boot splash, after AICAflow's and last before the game (code/sh4zam_splash.c, NATIVE_SH4ZAM_SPLASH,
+default as NATIVE_SPLASH): a cloud of points gathers into the 384x256 "GAINZ / POWERED BY SH4ZAM" art and holds it
+exactly as Sonic Adventure's splash draws it. include/sh4zam_logo.h (from tools/sh4zam_logo.py; credit and MIT
+notice there and in THIRD_PARTY.md) carries SA's palette and PRS stream unchanged plus each step's blocks that hold
+art; the splash unpacks them into SA's 512x256 RGB565 texture (256 KiB VRAM, freed at the end) and textures every
+point sprite with its block from the start. The points land at SA's place and size (300x200 about the centre, on
+black); after the ripple, with the view at rest, SA's quad (U 0..192/256, V 0..255/256, bilinear) crossfades in over
+0.3 s (TR list) and holds alone: the sprites' 16-bit UVs are up to a texel off at the art's right and bottom (host:
+landed points vs quad mean 3.2 levels, 9.7 % over 8), the quad is exact. Console HDMI frame of the held logo vs an
+exact render of SA's draw: same rows (151-330), same columns after the capture's 8/9 horizontal scaling; residual
+mean 9.2 levels (p50 6), the capture's resampling and 4:2:2 chroma (two held frames differ by 2.5 on their own).
+The cloud: 40 % of the points in 24 clumps that turn as one, 25 % in 9 streams along tilted arcs, the rest loose
+from the centre out (3 % flung to twice the radius), each loose one on its own orbit (axis up to 1.2 rad from the
+vertical, leaning upwards so the cloud still turns about Y; speed 0.5-2x, 10 % backwards; ellipses, bobbing);
+height 1.08 times width, mirrored so its band leans up to the left. Orbits from a fixed-seed xorshift into a
+memalign(32) table (48 bytes a point, freed at the end). All math through SH4ZAM; needs SH4ZAM 0.11 (master
+1565dfd), not the v0.10.0 pin. Pad: stick/D-pad left-right turns the view and speeds or reverses every orbit,
+up-down tilts (springs back), L/R scatter in proportion, B/X/Y a burst, START/A skips once the load is done. Silent.
+The ripple is 28 world units high at its start, about 5 % of the camera's distance (532 units at SA's scale), as
+14 was of 277 at the old scale 1.5; its speed (180 art units a second) and wave (0.05 rad a unit) are in art units,
+so it reads on screen as in the c3/m3 clips.
+
+Density: a textured sprite takes ~108 bytes of the TA's vertex buffer (untextured 76). Step 3 (7212 points) took
+760 of 768 KiB and its loose work rose to 14325 us mean, 20997 max (t3), so the default is now step 4 (4397 points)
+below NATIVE_TA_KIB 1024: t4, 289 frames, 0 late, loose work 8814 us mean 13730 max, TA 463 KiB, render 9.3 ms max;
+heap arena, in-use and VRAM free the same before and after. The landed picture's detail comes from the texture, not
+the block size.
+
+Earlier, untextured (7004 / 4212 points): Console, step 3 with orbits (o3, NATIVE_ATTRACT_LOOPS=1, -T 120, ended by itself): splash 4811 ms;
+with the load behind it 168 frames, 0 late, work 11969 us mean 18048 max (all loose); the load done 120 frames,
+0 late, work 6186 mean 7463 max; TA vertex buffer 519 KiB; orbits made in 14.8 ms; heap arena and in-use the same
+before and after the splash (the table goes back to the top chunk; the next load's heap line, 196008 inside and
+2248704 never taken, is the same at step 3 and step 4). Step 4 (o4): loose work 7341 us mean 11933 max, 0 late,
+TA vertex buffer 312 KiB. Splashes 16.8 s in all (the reference boot about 13.2 s). Chaos cloud, mirrored (m3, step 3): 288 frames, 0 late,
+loose work 11833 us mean 18036 max (unchanged from the even ball), TA 519 KiB; c3 with a slow load behind: 1 late
+of 296 (a loader slice, longest gap 30.7 ms), loose 11868 mean 18101 max. Step 4 (c4): loose 7248 mean 11936 max,
+0 late, TA 312 KiB.
+
+Findings: the v3 "freeze" was dctool-run's 900 s timeout: the play ELF (AUTO_START=attract) never ends, it ran 17
+attract demos normally, and when kos-tool was killed the program's next dcload call blocked for good (the still
+picture). Measure with ELFs that end (NATIVE_ATTRACT_LOOPS=1 NATIVE_SPLASH=1) and a short -T. SH4ZAM's SW
+back-end shz_xmtrx_translate is affine only (the SH4 one is a full 4x4), so host previews of a projective XMTRX
+need their own translate. Step 2 (15116 points, ~1.1 MB of TA input) does not fit 768 KiB; a compile-time check
+refuses it. Without the loose phase the frame is bound by the TA input (6.2 ms for 448 KB of sprites).
+Not to re-propose: a header per point (half again the TA input); sound during the splash (the game's sound reads
+files while the load runs); per-frame Fibonacci/hash places (the v3 version: a division and a cube root a point).

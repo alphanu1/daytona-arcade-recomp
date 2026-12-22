@@ -32,8 +32,7 @@
 
 typedef struct {
     nm_settings_t settings;
-    uint8_t selected[NM_SAVE_TABLES];
-    uint8_t zero[3];                     /* no padding: whole structures compare */
+    uint8_t selected[NM_SAVE_TABLES];    /* with the 5 bytes of settings: no padding, whole structures compare */
     nm_race_record_t records[NM_SAVE_TABLES][NM_SAVE_SLOTS];
     uint32_t time_attack[NM_SAVE_TIME_ATTACK_WORDS];
 } nm_save_t;
@@ -49,11 +48,14 @@ void nm_save_defaults(nm_save_t *save,const nm_race_record_seed_t seeds[NM_SAVE_
 /* The ranks stay attached to their slots (rank i+1 in slot i), the selected slots and settings in range. */
 int nm_save_valid(const nm_save_t *save);
 
-/* The payload: little-endian words, a magic, a version and a CRC-32 (IEEE) over everything before it. */
+/* The payload: little-endian words, a magic, a version and a CRC-32 (IEEE) over everything before it. Version 2
+ * adds the player's settings (include/settings.h) in version 1's three reserved bytes; decode takes both
+ * (version 1: those settings at their factory values), encode writes version 2. */
 #define NM_SAVE_PAYLOAD_BYTES 1812u
-#define NM_SAVE_PAYLOAD_VERSION 1u
+#define NM_SAVE_PAYLOAD_VERSION 2u
 size_t nm_save_encode(const nm_save_t *save,uint8_t out[NM_SAVE_PAYLOAD_BYTES]);
-/* 1 and *save filled when the payload is whole and valid; 0 leaves *save as it was. */
+/* 1 and *save filled when the payload is whole and valid; 0 leaves *save as it was. A player's setting out of range
+ * in a version 2 payload takes its factory value (the save is kept); any other invalid content refuses it. */
 int nm_save_decode(const uint8_t *payload,size_t size,nm_save_t *save);
 
 /* The VMS file around the payload (the Dreamcast's file header: descriptions, application id, one 32x32 icon of
@@ -65,7 +67,7 @@ int nm_save_decode(const uint8_t *payload,size_t size,nm_save_t *save);
 #define NM_SAVE_FILE_BLOCKS ((NM_SAVE_FILE_BYTES+511u)/512u)
 size_t nm_save_file_build(const nm_save_t *save,uint8_t out[NM_SAVE_FILE_BYTES]);
 /* A file as read (whole blocks: size may exceed the file's own length). 1: *save filled; 0: not ours, damaged or
- * of another version, *save unchanged. */
+ * of an unknown version, *save unchanged. */
 int nm_save_file_parse(const uint8_t *file,size_t size,nm_save_t *save);
 
 uint16_t nm_save_crc16(const uint8_t *data,size_t size);

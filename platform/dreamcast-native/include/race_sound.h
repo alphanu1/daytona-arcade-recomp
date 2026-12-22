@@ -162,40 +162,6 @@ static inline unsigned nm_race_sound_ambient(uint8_t last[2],uint32_t flags,uint
     return n;
 }
 
-/* The announcer's phrases a race is likely to request next, for the streamed phrases' prefetch (audio/sfx.h),
- * most useful first: the next lap award's voice and the phrase of its signal (134f8: cue[counter], signal[counter]
- * of the course's awards), the next two rows of the announcement creator 19320 from cursor (a rank row by the
- * current rank) as race_intents.h turns their signals into commands, the time call 35b0 is about to raise
- * (within 600 ticks), the race's first call (row 26, ac24 after GO) until 300 ticks into the race, then the most
- * frequent reactions: repeated wall hits (row 31, 166fc) and the wrong way (row 30). Tables: race_intent_data.h's,
- * awards: the road pack's (NULL: none). */
-static inline unsigned nm_race_sound_hints(const nm_road_awards_t *awards,unsigned award_counter,
-        const nm_race_announcement_row_t *rows,unsigned count,
-        const uint32_t ranks[9],const nm_race_intent_row_t *intents,unsigned alternate,uint32_t cursor,
-        unsigned rank,uint32_t remaining,uint32_t clock,uint32_t out[8]) {
-    unsigned n=0;
-    if(awards) {
-        const unsigned i=award_counter&15u;
-        if(awards->cue[i]==UINT32_C(0xae2108)) out[n++]=UINT32_C(0xae2108);
-        else {
-            out[n++]=awards->cue[i];
-            if(awards->signal[i] && awards->signal[i]<57) out[n++]=intents[awards->signal[i]].command[alternate];
-        }
-    }
-    for(unsigned k=0;k<2;++k) {
-        if(cursor+k>=count) break;
-        uint32_t signal=rows[cursor+k].signal;
-        if(rows[cursor+k].predicate==8) signal=rank<=8 ? ranks[rank] : 0;
-        if(signal && signal<57) out[n++]=intents[signal].command[alternate];
-    }
-    if(remaining>640u && remaining<=640u+600u) out[n++]=intents[28].command[alternate];
-    else if(remaining>385u && remaining<=385u+600u) out[n++]=intents[29].command[alternate];
-    if(clock<300u) out[n++]=intents[26].command[alternate];
-    out[n++]=intents[31].command[alternate];
-    out[n++]=intents[30].command[alternate];
-    return n;
-}
-
 /* 90f0, the player's draw (9088, between the front smoke 97f8 and the rear skid 9888): while the
  * front tyre smoke timer +95 (force.trigger_count[0]) runs, be3701 once, be3700 once it has stopped;
  * 501aa0 remembers which was sent (zero from power-on, never reset). Queued through 19bf4, the

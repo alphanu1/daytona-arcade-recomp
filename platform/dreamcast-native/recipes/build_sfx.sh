@@ -1,19 +1,19 @@
 #!/usr/bin/env zsh
 # The original's sound effects and voices as AICAflow assets: one AFB sample bank and one .dsx (index, engine tables,
-# control flows) per bank of sfx-banks.txt.
+# control flows) per bank of sfx-banks.txt: the race bank (resident) and one phrase pack per music track tNN (loaded
+# with the track, code/audio/sound.c).
 #
-#   zsh platform/dreamcast-native/recipes/build_sfx.sh ROMSET.zip OUTDIR [--aicaflow DIR] [--music DIR] [--voices MODE]
+#   zsh platform/dreamcast-native/recipes/build_sfx.sh ROMSET.zip OUTDIR [--aicaflow DIR] [--music DIR] [--music-adpcm DIR]
 #
 # ROMSET.zip  the daytona93 set (MAME layout) with its sound ROMs: epr-16720/16721 (the 68000 program, Revision A's,
 #             as MAME's set has it) and mpr-16491..16494 (the MultiPCM samples), checked by CRC.
 # OUTDIR      output directory (keep it under the ignored build/); OUTDIR/sfx is made from scratch on every run.
 # --aicaflow DIR  AICAflow checkout with AICAforge (default: extern/aicaflow from platform/dreamcast-native/scripts/fetch_aicaflow.sh).
-# --music DIR the music/ of build_music.sh: the race bank must fit next to its race recording t03; without it the
-#             check uses t03's PCM8 size (1,561,766 bytes with its flow).
-# --voices MODE  the announcer's phrases of sfx-banks.txt's "voices" line (ADPCM): stream (default) writes
-#             sfx/voices.pak, one bank and flow each, for NATIVE_SFX_VOICE_STREAM=1 (audio/sfx.h), and checks that
-#             the largest fits beside the race bank and t03; resident puts them into the race bank (fits only
-#             beside t03 in ADPCM: build_music.sh --adpcm, --music); none leaves them out.
+# --music DIR the music/ of build_music.sh: the race bank must fit next to its race recording t03 (a song since
+#             recipes/music.afbm); without it the check uses t03's PCM8 size as a flow (1,561,766 bytes with its flow).
+#             Each phrase pack tNN must fit beside the race bank and its track tNN (PCM8, or else the ADPCM copy of
+#             --music-adpcm DIR, build_assets.sh's music_adpcm, as code/audio/sound.c chooses); without --music the
+#             packs are not checked.
 #
 # Needs: platform/dreamcast-native/scripts/fetch_aicaflow.sh run once, a C11 and a C++20 compiler, zlib headers (AICAforge), python3.
 #
@@ -25,10 +25,9 @@
 # Outputs (ROM-derived: never commit them):
 #   OUTDIR/sfx/BANK.afb   the bank's samples
 #   OUTDIR/sfx/BANK.dsx   its index, velocity gains, engine table and flows (code/audio/sfx.c)
-#   OUTDIR/sfx/voices.pak with --voices stream: "VOX1", version, count, then per phrase (key, bank offset, bank
-#                         bytes, flow offset, flow bytes) and the AFB/AFX images, each at a 32-byte boundary
 #   OUTDIR/sfx/render.tsv every flow rendered (key, command, kind, track, notes, voices, length, samples)
-#   OUTDIR/sfx/banks.tsv  per bank: flows, AFB bytes, AICA bytes (32-byte allocations), what is left beside t03
+#   OUTDIR/sfx/banks.tsv  per bank: flows, AFB bytes, AICA bytes (32-byte allocations), what is left in AICA RAM
+#                         (the race bank beside t03; a pack beside the race bank and its track), and that track
 #   OUTDIR/outputs.sha256 sha256 of every file in sfx/; compared with recipes/sfx-expected.sha256 when it exists
 emulate -L zsh
 setopt err_exit pipe_fail no_unset
@@ -46,12 +45,12 @@ RACE_MUSIC_DEFAULT=1561766
 usage() { sed -n '2,32p' $SELF | sed 's/^# \{0,1\}//'; exit 2; }
 (( $# >= 2 )) || usage
 ROMSET=${1:A}; OUT=${2:A}; shift 2
-AF=$REPO/extern/aicaflow; MUSIC=""; VOICES=stream
+AF=$REPO/extern/aicaflow; MUSIC=""; MUSIC_ADPCM=""
 while (( $# )); do
   case $1 in
     --aicaflow) AF=${2:A}; shift;;
     --music) MUSIC=${2:A}; shift;;
-    --voices) VOICES=$2; [[ $VOICES == (stream|resident|none) ]] || usage; shift;;
+    --music-adpcm) MUSIC_ADPCM=${2:A}; shift;;
     *) usage;;
   esac
   shift
@@ -81,11 +80,11 @@ cp $W/render/render.tsv $OUT/sfx/
 
 # Banks: "BANK CODING KEY..." lines; a range FIRST-LAST covers the rendered keys with FIRST's prefix in between.
 typeset -A coding
-banks=(); voice_keys=(); race_left=0
+banks=()
 while read -r bank code keys; do
   [[ -z $bank || $bank == \#* ]] && continue
   [[ $code == (pcm8|adpcm) ]] || { print -u2 -r -- "sfx-banks.txt: coding $code"; exit 1; }
-  [[ $bank == voices ]] || (( ${banks[(Ie)$bank]} )) || banks+=($bank)
+  (( ${banks[(Ie)$bank]} )) || banks+=($bank)
   expanded=$(python3 -I - $W/render/render.tsv ${=keys} <<'EOF'
 import sys
 keys = [line.split('\t')[0] for line in open(sys.argv[1]).read().splitlines()[1:]]
@@ -106,23 +105,26 @@ EOF
   )
   for key in ${(f)expanded}; do
     [[ -n $key ]] || continue
-    if [[ $bank == voices ]]; then
-      [[ $code == adpcm ]] || { print -u2 -r -- "sfx-banks.txt: voices are adpcm"; exit 1; }
-      voice_keys+=($key)
-      [[ $VOICES == resident ]] && coding[race/$key]=adpcm
-      continue
-    fi
     [[ -z ${coding[$bank/$key]:-} ]] || { print -u2 -r -- "sfx-banks.txt: $key twice in $bank"; exit 1; }
     coding[$bank/$key]=$code
   done
 done < $RC/sfx-banks.txt
 
+# A track's AICA RAM in DIR (nothing printed: not there): its bank's payload, and its flow, or its song plus the
+# song's runtime block, AFX_SONG_RUNTIME_BYTES(0) = 288 bytes (code/audio/sound.c). A plain flow (tNN.afx) has none.
+music_bytes() {
+  local dir=$1 track=$2
+  [[ -n $dir && -f $dir/$track.afb ]] || return 0
+  if [[ -f $dir/$track.afm ]]; then print -r -- $(( $(zstat +size $dir/$track.afb) - 32 + $(zstat +size $dir/$track.afm) + 288 ))
+  elif [[ -f $dir/$track.afx ]]; then print -r -- $(( $(zstat +size $dir/$track.afb) - 32 + $(zstat +size $dir/$track.afx) )); fi
+}
 race_music=$RACE_MUSIC_DEFAULT
 if [[ -n $MUSIC ]]; then
-  [[ -f $MUSIC/t03.afb && -f $MUSIC/t03.afx ]] || { print -u2 -r -- "no t03.afb/t03.afx in $MUSIC"; exit 2; }
-  race_music=$(( $(zstat +size $MUSIC/t03.afb) - 32 + $(zstat +size $MUSIC/t03.afx) ))
+  race_music=$(music_bytes $MUSIC t03)
+  [[ -n $race_music ]] || { print -u2 -r -- "no t03.afb with t03.afm or t03.afx in $MUSIC"; exit 2; }
 fi
-print -r -- $'bank\tflows\tafb_bytes\taica_bytes\tleft_beside_race_music' > $OUT/sfx/banks.tsv
+race_aica=0
+print -r -- $'bank\tflows\tafb_bytes\taica_bytes\tleft\tbeside' > $OUT/sfx/banks.tsv
 for bank in $banks; do
   print -r -- "-- bank $bank"
   mkdir -p $W/raw/$bank $W/merged/$bank
@@ -153,50 +155,31 @@ for i in range(count):
 print(total)
 EOF
   )
-  left=$(( ARENA - race_music - aica ))
-  print -r -- "$bank"$'\t'"$n"$'\t'"$(( $(zstat +size $OUT/sfx/$bank.afb) - 32 ))"$'\t'"$aica"$'\t'"$left" >> $OUT/sfx/banks.tsv
-  print -r -- "   $bank: $n flows, $aica bytes of AICA RAM; $left left beside the race music ($race_music)"
-  if [[ $bank == race ]] && (( left < 4096 )); then
-    print -u2 -r -- "the race bank does not fit beside the race music: $left bytes left (less than 4 KiB)"; exit 1
+  left=""; beside=""
+  if [[ $bank == race ]]; then
+    left=$(( ARENA - race_music - aica )); beside="t03 ($race_music)"; race_aica=$aica
+    if (( left < 4096 )); then
+      print -u2 -r -- "the race bank does not fit beside the race music: $left bytes left (less than 4 KiB)"; exit 1
+    fi
+  elif [[ $bank == t<01-45> && -n $MUSIC ]]; then
+    # The track's phrase pack loads first; the track then takes PCM8 where that fits beside the race bank and the
+    # pack, else its ADPCM copy (code/audio/sound.c LOAD_ROOM).
+    (( race_aica )) || { print -u2 -r -- "sfx-banks.txt: the race bank comes before the phrase packs"; exit 1; }
+    music=$(music_bytes $MUSIC $bank); beside="$bank PCM8 ($music)"
+    [[ -n $music ]] || { print -u2 -r -- "phrase pack $bank: no track $bank in $MUSIC"; exit 1; }
+    left=$(( ARENA - race_aica - aica - music ))
+    if (( left < 4096 )); then
+      music=$(music_bytes "$MUSIC_ADPCM" $bank); beside="$bank ADPCM ($music)"
+      [[ -n $music ]] && left=$(( ARENA - race_aica - aica - music ))
+      if [[ -z $music ]] || (( left < 4096 )); then
+        print -u2 -r -- "phrase pack $bank does not fit beside the race bank and its track (PCM8, or ADPCM from --music-adpcm)"; exit 1
+      fi
+    fi
   fi
-  [[ $bank == race ]] && race_left=$left
+  print -r -- "$bank"$'\t'"$n"$'\t'"$(( $(zstat +size $OUT/sfx/$bank.afb) - 32 ))"$'\t'"$aica"$'\t'"$left"$'\t'"$beside" >> $OUT/sfx/banks.tsv
+  print -r -- "   $bank: $n flows, $aica bytes of AICA RAM${left:+; $left left beside $beside}"
 done
 
-if [[ $VOICES == stream ]] && (( $#voice_keys )); then
-  print -r -- "-- voices: ${#voice_keys} phrases streamed (sfx/voices.pak)"
-  mkdir -p $W/voices
-  for key in $voice_keys; do
-    $VGM $W/render/vgm/$key.vgm $W/voices/$key.afx --adpcm >> $OUT/logs/sfx-convert.log
-    rm -f $W/voices/$key.afc $W/voices/$key.afv
-  done
-  need=$(python3 -I - $W/voices $OUT/sfx/voices.pak $voice_keys <<'PACK'
-import struct, sys
-from pathlib import Path
-align = lambda n: (n + 31) & ~31
-root, out, keys = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
-images, need = [], 0
-for key in keys:
-    afb, afx = (root / f'{key}.afb').read_bytes(), (root / f'{key}.afx').read_bytes()
-    # AICA RAM while it plays: its samples (afb header +20) and the flow's upload image (afx +20), 32-byte blocks.
-    need = max(need, align(struct.unpack_from('<I', afb, 20)[0]) + align(struct.unpack_from('<I', afx, 20)[0]))
-    images.append((int(key, 16), afb, afx))
-offset = align(12 + 20 * len(images))
-directory, payload = [], bytearray()
-for key, afb, afx in images:
-    b = offset + len(payload); payload += afb + bytes(align(len(afb)) - len(afb))
-    x = offset + len(payload); payload += afx + bytes(align(len(afx)) - len(afx))
-    directory.append(struct.pack('<IIIII', key, b, len(afb), x, len(afx)))
-head = b'VOX1' + struct.pack('<II', 1, len(images)) + b''.join(directory)
-Path(out).write_bytes(head + bytes(offset - len(head)) + payload)
-print(need)
-PACK
-  )
-  print -r -- $'voices\t'"${#voice_keys}"$'\t'"$(zstat +size $OUT/sfx/voices.pak)"$'\t'"$need"$'\t'"$(( race_left - need ))" >> $OUT/sfx/banks.tsv
-  print -r -- "   voices: the largest phrase needs $need bytes of AICA RAM; $(( race_left - need )) left while it plays"
-  if (( race_left - need < 0 )); then
-    print -u2 -r -- "the largest streamed phrase does not fit beside the race bank and the race music"; exit 1
-  fi
-fi
 rm -rf $W
 
 ( cd $OUT

@@ -16,6 +16,13 @@
 #include "render/scene/damage_bodies.h"
 #include "geometry.h"
 #include "visibility.h"
+#include "far_lists.h"
+#if NM_FAR_DIRECT
+#include "far_direct.h"
+#endif
+#if NM_WORLD_SPANS
+#include "world_spans.h"
+#endif
 #include "render/scene/inspect_camera.h"
 #include "shadow_volume.h"
 /* Internal scene storage, owned by the game mode. Render callbacks borrow it
@@ -172,6 +179,18 @@ typedef struct nm_practice_scene {
     void *clock_data;
     unsigned clock_count;
     uint16_t clock_source[NM_CLOCK_GROUPS_MAX];
+    /* Far lists (include/far_lists.h, make NATIVE_FAR_LISTS=1): the course's DNF1 file (storage NULL without) and
+     * the cell of each cell instance. */
+    nm_far_pack_t far;
+    uint8_t *far_cell;
+#if NM_FAR_DIRECT
+    /* Far direct (include/far_direct.h, make NATIVE_FAR_DIRECT=1): the course's DNFD file (storage NULL without). */
+    nm_fd_pack_t far_direct;
+#endif
+#if NM_WORLD_SPANS
+    /* World spans (include/world_spans.h, make NATIVE_WORLD_SPANS=1): the course's DNWS file (storage NULL without). */
+    nm_ws_pack_t world_spans;
+#endif
 } nm_practice_scene_t;
 _Static_assert(offsetof(nm_practice_scene_t,view)%32==0 &&
     offsetof(nm_practice_scene_t,body_view)%32==0 &&

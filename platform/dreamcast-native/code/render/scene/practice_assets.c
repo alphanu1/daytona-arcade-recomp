@@ -7,6 +7,7 @@
 #include "render/ui/result_render.h"
 #include "render/ui/result_labels.h"
 #include "render/ui/hud_render.h" /* HUD */
+#include "render/ui/podium_render.h"
 #include "render/scene/sky.h"
 #include "render/scene/track_surface.h"
 #include "lighting.h"
@@ -31,6 +32,13 @@ void nm_practice_render_unload(nm_practice_scene_t *scene) {
     nm_pack_unload(&scene->model);
     nm_pack_unload(&scene->world);
     free(scene->world_instances);scene->world_instances=NULL;
+    nm_far_unload(&scene->far); free(scene->far_cell); scene->far_cell=NULL;
+#if NM_FAR_DIRECT
+    nm_fd_unload(&scene->far_direct);
+#endif
+#if NM_WORLD_SPANS
+    nm_ws_unload(&scene->world_spans);
+#endif
     scene->car_sources=scene->world_sources=NULL;
     scene->window_vertices=NULL;scene->window_vertex_count=0;
     for(unsigned w=0;w<2;++w) {
@@ -48,6 +56,10 @@ static void practice_world_bound(const nm_practice_scene_t *scene,unsigned *poin
     const nm_instance_t *sources=scene->world_sources;
     for(unsigned c=0;c<256;++c) for(unsigned j=0;j<scene->scenery.cells[c].count;++j) {
         const nm_mesh_t *mesh=scene->world.meshes+sources[scene->scenery.cells[c].first+j].mesh;
+#if NM_WORLD_SPANS
+        /* A cell mesh of the course's span file (include/world_spans.h) is no batch: no points, no queued faces. */
+        if(scene->world_spans.storage && scene->world_spans.mesh_cell[sources[scene->scenery.cells[c].first+j].mesh]!=NM_WS_NONE) continue;
+#endif
         cell_points[c]+=mesh->vertex_count;cell_faces[c]+=mesh->face_count;
     }
     for(unsigned i=scene->world_object_first;i<scene->world_object_first+scene->world_object_count;++i) {
@@ -257,6 +269,21 @@ int nm_practice_render_load(nm_practice_scene_t *scene,const char *root,const ch
     scene->world_instances=nm_alloc(scene->world.header->instances*sizeof(*scene->world_instances));
     if (!scene->world_instances) goto done;
     scene->world.header=&scene->world_header; scene->world.instances=scene->world_instances;
+#if NM_FAR_LISTS
+    *stage="far lists"; nm_loader_yield(0);
+    nm_far_unload(&scene->far); free(scene->far_cell); scene->far_cell=NULL;
+    if(nm_course_asset(file,sizeof(file),root,scene->course,NM_COURSE_FAR,0) &&
+       nm_far_load(&scene->far,file,scene->course,scene->scenery.instances) &&
+       (scene->far_cell=nm_alloc(scene->scenery.instances))) {
+        for(unsigned c=0;c<256;++c) for(unsigned k=0;k<scene->scenery.cells[c].count;++k)
+            scene->far_cell[scene->scenery.cells[c].first+k]=(uint8_t)c;
+        printf("Native far lists: course %u, %u sections of %u route records, %u entries (render only)\n",
+            (unsigned)scene->course,scene->far.sections,scene->far.section_records,scene->far.entries);
+    } else {
+        nm_far_unload(&scene->far);
+        printf("Native far lists: none for course %u; the arcade's cell window alone\n",(unsigned)scene->course);
+    }
+#endif
     *stage="native scenery placement/math"; nm_loader_yield(0);
     if (!nm_practice_render_scenery(scene) || !scene->world_header.instances || !nm_pack_check_math(&scene->world) ||
         !nm_pack_check_scenery_lighting(&scene->world)) goto done;
@@ -270,6 +297,23 @@ int nm_practice_render_load(nm_practice_scene_t *scene,const char *root,const ch
     if(!nm_course_asset(file,sizeof(file),root,scene->course,NM_COURSE_SKY,0) || !nm_sky_load(file)) goto done;
     *stage="world.dnt/shared renderer"; nm_loader_yield(0);
     if(!nm_course_asset(file,sizeof(file),root,scene->course,NM_COURSE_WORLD_MATERIALS,0)) goto done;
+#if NM_WORLD_SPANS
+    /* World spans (include/world_spans.h): the course's file, before the frame bound and the world's attach (render
+     * only; without it today's paths). */
+    nm_ws_unload(&scene->world_spans);
+    {
+        char spans[sizeof(file)];
+        if(nm_course_asset(spans,sizeof(spans),root,scene->course,NM_COURSE_WORLD_SPANS,0) &&
+           nm_ws_load(&scene->world_spans,spans,scene->course,NM_SCENERY_MATERIAL_STAGE) &&
+           scene->world_spans.pack_meshes==((const nm_header_t *)scene->world.data)->meshes) {
+            printf("Native world spans: course %u, %u cell meshes from %s (render only)\n",(unsigned)scene->course,scene->world_spans.cells,spans);
+        } else {
+            nm_ws_unload(&scene->world_spans);
+            printf("Native world spans: none for course %u; the cells on the stream path\n",(unsigned)scene->course);
+        }
+        nm_render_world_spans(scene->world_spans.storage ? &scene->world_spans : NULL);
+    }
+#endif
     {
         unsigned points,faces;
         practice_world_bound(scene,&points,&faces);
@@ -282,6 +326,21 @@ int nm_practice_render_load(nm_practice_scene_t *scene,const char *root,const ch
     if(!practice_clock_load(scene,root)) goto done;
     *stage="world.dnt/shared renderer"; nm_loader_yield(0);
     if (!nm_world_materials_load(file) || !nm_render_world_attach(&scene->world)) goto done;
+#if NM_FAR_DIRECT
+    /* Far direct (include/far_direct.h): the course's file, after the world's emission records (render only; without
+     * it, or when it does not fit, the window alone). */
+    *stage="far direct"; nm_loader_yield(0);
+    nm_fd_unload(&scene->far_direct);
+    if(nm_course_asset(file,sizeof(file),root,scene->course,NM_COURSE_FAR_DIRECT,0) &&
+       nm_fd_load(&scene->far_direct,file,scene->course,NM_SCENERY_MATERIAL_STAGE) &&
+       nm_render_far_direct_attach(&scene->far_direct)) {
+        printf("Native far direct: course %u, %u sections of %u route records (render only)\n",
+            (unsigned)scene->course,scene->far_direct.sections,scene->far_direct.section_records);
+    } else {
+        nm_fd_unload(&scene->far_direct);
+        printf("Native far direct: none for course %u; the arcade's cell window alone\n",(unsigned)scene->course);
+    }
+#endif
     }
     *stage="finish PAL4"; nm_loader_yield(0);
     if(!nm_finish_render_load(root)) goto done;
@@ -302,6 +361,7 @@ done:
 
 void nm_practice_render_release(void) {
     nm_hud_render_unload(); /* HUD */
+    nm_podium_render_unload(); /* or its VRAM splits the next course's texture block */
     nm_result_labels_unload();
     nm_result_render_unload();
     nm_result_materials_unload();
