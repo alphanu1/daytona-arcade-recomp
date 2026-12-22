@@ -530,6 +530,9 @@ ifdef NATIVE_SAMPLE_PROFILE
 # asset root after shutdown. Diagnostic, not a game build.
 ENJ_BASENAME := $(ENJ_BASENAME)-sample-profile
 ENJ_CFLAGS += -DNATIVE_SAMPLE_PROFILE
+ifdef NATIVE_SAMPLE_PROFILE_SAMPLES
+ENJ_CFLAGS += -DNM_SAMPLE_SAMPLES=$(NATIVE_SAMPLE_PROFILE_SAMPLES)
+endif
 endif
 # Punch-through chunk size of the PVR's ISP_FEED_CFG in vertices (code/main.c). Default 512; KOS's own value is 64.
 # NATIVE_DIAG_PT_CHUNK is the former name of this setting and still accepted.
@@ -630,6 +633,12 @@ NM_LATE_CAPTURE_POOL_BYTES := $(shell echo $$(($(NM_LATE_CAPTURE_SLOTS)*$(NM_LAT
 NATIVE_DIAG_LATE_CAPTURE_NAME ?= late-capture$(if $(LATE_CAPTURE_SUFFIX),-full)
 ifeq ($(origin NATIVE_DIAG_LATE_CAPTURE_SPARE),command line)
 LATE_CAPTURE_SUFFIX := $(LATE_CAPTURE_SUFFIX)-spare$(NATIVE_DIAG_LATE_CAPTURE_SPARE)
+endif
+# NATIVE_DIAG_LATE_CAPTURE_TICKS=STEP: instead of the late frames, the first frame at or after race tick STEP/2,
+#   3 STEP/2, ...: pictures of the same ticks from two builds of one scripted race, compared on the host.
+ifdef NATIVE_DIAG_LATE_CAPTURE_TICKS
+ENJ_CFLAGS += -DNM_LATE_CAPTURE_TICKS=$(NATIVE_DIAG_LATE_CAPTURE_TICKS)u
+LATE_CAPTURE_SUFFIX := $(LATE_CAPTURE_SUFFIX)-ticks$(NATIVE_DIAG_LATE_CAPTURE_TICKS)
 endif
 ENJ_BASENAME := $(ENJ_BASENAME)-latecap$(NATIVE_DIAG_LATE_CAPTURE)$(LATE_CAPTURE_SUFFIX)
 ENJ_CFLAGS += -DNM_DIAG_LATE_CAPTURE=$(NATIVE_DIAG_LATE_CAPTURE) -DNM_LATE_CAPTURE_FIRST=$(NATIVE_DIAG_LATE_CAPTURE) \
@@ -1156,6 +1165,82 @@ ENJ_CFLAGS += -DNM_FENCE_SWEEP=1
 else ifneq ($(NATIVE_FENCE_SWEEP),0)
 $(error NATIVE_FENCE_SWEEP must be 0 or 1)
 endif
+# NATIVE_FAR_LISTS=1 (default 0: the arcade's cell window alone): render-only far lists (include/far_lists.h). The
+# asset set needs the split world packs and courseN-far.dnf of tools/far_blocks.py; a course without its far file
+# draws the window alone. ELF suffix -far.
+NATIVE_FAR_LISTS ?= 0
+ifeq ($(NATIVE_FAR_LISTS),1)
+ENJ_CFLAGS += -DNM_FAR_LISTS=1
+ENJ_BASENAME := $(ENJ_BASENAME)-far
+# NATIVE_FAR_FRAME_FACES=N: far blocks stop once the frame's world faces would pass N (0, the default: no limit).
+NATIVE_FAR_FRAME_FACES ?= 0
+ENJ_CFLAGS += -DNM_FAR_FRAME_FACES=$(NATIVE_FAR_FRAME_FACES)u
+else ifneq ($(NATIVE_FAR_LISTS),0)
+$(error NATIVE_FAR_LISTS must be 0 or 1)
+endif
+# NATIVE_TA_KIB=N (default 512): the TA vertex buffer of a frame, KiB (two sets in VRAM); the models' budget is
+# N-64. 768 with the far blocks: their reserve for the later lists is a worst case about twice what those write, and
+# at 512 it stopped far blocks in frames that had the room (build/nr/ws/STOPS.md). ELF suffix -taN.
+NATIVE_TA_KIB ?= 512
+ifneq ($(NATIVE_TA_KIB),512)
+ENJ_CFLAGS += -DNM_TA_KIB=$(NATIVE_TA_KIB)u
+ENJ_BASENAME := $(ENJ_BASENAME)-ta$(NATIVE_TA_KIB)
+endif
+# NATIVE_FAR_DIRECT=1 (default 0): render-only far blocks from courseN-far.dfd (tools/far_direct.py,
+# include/far_direct.h) drawn by a path of their own; the asset set keeps the unsplit world pack and scenery file. A
+# course without the file draws the window alone. Not with NATIVE_FAR_LISTS=1. ELF suffix -fardirect.
+# NATIVE_FAR_DIRECT_TA=N: the far blocks' TA vertices a frame, most far pixels a face first (default 8192; a safety
+# net: blocks past it are cut and counted).
+# NATIVE_WORLD_SPANS=1 with NATIVE_FAR_DIRECT=1 (the build the spans were tuned in, build/nr/ws/W2.md) has its own
+# hot set: the span writer, the span list callback and its clip path, the per-cell decisions.
+ifeq ($(NATIVE_WORLD_SPANS)$(NATIVE_FAR_DIRECT),11)
+NATIVE_LAYOUT_CONFIG ?= config/hot_layout_spans.tsv
+endif
+NATIVE_FAR_DIRECT ?= 0
+ifeq ($(NATIVE_FAR_DIRECT),1)
+ifeq ($(NATIVE_FAR_LISTS),1)
+$(error NATIVE_FAR_DIRECT=1 replaces NATIVE_FAR_LISTS=1: set one)
+endif
+ENJ_CFLAGS += -DNM_FAR_DIRECT=1
+ENJ_BASENAME := $(ENJ_BASENAME)-fardirect
+NATIVE_FAR_DIRECT_TA ?= 8192
+ENJ_CFLAGS += -DNM_FAR_DIRECT_TA=$(NATIVE_FAR_DIRECT_TA)u
+# NATIVE_FAR_DIRECT_FRAME=B,E,A: per course (Beginner, Expert, Advanced) the TA blocks of a whole frame the far
+# blocks fill up to, by the frame before (0: no such rule); a heavy frame draws its section's best blocks only.
+ifneq ($(NATIVE_FAR_DIRECT_FRAME),)
+ENJ_CFLAGS += -DNM_FAR_DIRECT_FRAME=$(NATIVE_FAR_DIRECT_FRAME)
+ENJ_BASENAME := $(ENJ_BASENAME)-fdframe
+endif
+# Its own hot set (NATIVE_LAYOUT): the far direct writer and its tables among the registration's entries.
+NATIVE_LAYOUT_CONFIG ?= config/hot_layout_fardirect.tsv
+else ifneq ($(NATIVE_FAR_DIRECT),0)
+$(error NATIVE_FAR_DIRECT must be 0 or 1)
+endif
+# NATIVE_WORLD_SPANS=1 (default 0): render-only; the window's cell meshes drawn from courseN-world.dws
+# (tools/world_spans.py, include/world_spans.h) by the far direct writers: no batch, point cache, face queue or stream
+# record for them. Stands alone or with NATIVE_FAR_DIRECT=1; not with NATIVE_FAR_LISTS=1 (split world packs) or
+# NATIVE_FENCE_SWEEP=1. A course without the file takes today's paths. ELF suffix -spans.
+# With the three courses' files the cells have no stream records: NATIVE_WORLD_STREAM_POOL=131072 holds the records of
+# Expert's world objects (the largest mesh's 104,320 bytes; a race used 16 KB) and is what tools/heap_budget.py
+# passes with (build/nr/ws/W1.md).
+NATIVE_WORLD_SPANS ?= 0
+ifeq ($(NATIVE_WORLD_SPANS),1)
+ifeq ($(NATIVE_FAR_LISTS),1)
+$(error NATIVE_WORLD_SPANS=1 needs the unsplit world pack: not with NATIVE_FAR_LISTS=1)
+endif
+ENJ_CFLAGS += -DNM_WORLD_SPANS=1
+# NATIVE_WORLD_SPANS_DEBUG=bits: diagnosis on hardware (model_submission.h NM_WS_DEBUG): 1 no PVR culling under the
+# spans' headers, 2 no cones, 4 every span through the clip path, 8 whole spans by the C writer.
+ifdef NATIVE_WORLD_SPANS_DEBUG
+ENJ_CFLAGS += -DNM_WS_DEBUG=$(NATIVE_WORLD_SPANS_DEBUG)
+ENJ_BASENAME := $(ENJ_BASENAME)-wsdebug$(NATIVE_WORLD_SPANS_DEBUG)
+endif
+ENJ_BASENAME := $(ENJ_BASENAME)-spans
+else ifneq ($(NATIVE_WORLD_SPANS),0)
+$(error NATIVE_WORLD_SPANS must be 0 or 1)
+endif
+# NATIVE_LAYOUT_CONFIG: the hot set the layout places (tools/hot_layout.py).
+NATIVE_LAYOUT_CONFIG ?= config/hot_layout.tsv
 # NATIVE_SMALL_CAR_PX (default 12 since 15 October, the chosen default; 0: off): render-only level of detail for distant
 # opponents (code/render/scene/practice.c, practice_drawn_level, whose C default is the same): an opponent whose body is
 # under N output rows tall is drawn with the level-1 body and level 1's parts; the arcade's detail level and the
@@ -1164,6 +1249,17 @@ NATIVE_SMALL_CAR_PX ?= 12
 $(if $(shell [ "$(NATIVE_SMALL_CAR_PX)" -ge 0 ] 2>/dev/null && echo ok),,$(error NATIVE_SMALL_CAR_PX must be a whole number of rows))
 ENJ_BASENAME := $(ENJ_BASENAME)-smallcar$(if $(filter 0,$(NATIVE_SMALL_CAR_PX)),off,$(NATIVE_SMALL_CAR_PX))
 ENJ_CFLAGS += -DNM_SMALL_CAR_PX=$(NATIVE_SMALL_CAR_PX)
+# NATIVE_FLAT_CAR_PX (default 6 since 19 November, or NATIVE_SMALL_CAR_PX when that is less): under NATIVE_SMALL_CAR_PX
+# rows an opponent is drawn with the level-2 body (textured, no wheel or window meshes), and with the untextured
+# level-1 body only under this many rows; 0 leaves level 1 to the arcade's own level; NATIVE_SMALL_CAR_PX is the one
+# step of before. At most NATIVE_SMALL_CAR_PX. ELF suffix -flatcarM when it is not the default.
+NATIVE_FLAT_CAR_DEFAULT := $(shell [ "$(NATIVE_SMALL_CAR_PX)" -lt 6 ] 2>/dev/null && echo $(NATIVE_SMALL_CAR_PX) || echo 6)
+NATIVE_FLAT_CAR_PX ?= $(NATIVE_FLAT_CAR_DEFAULT)
+$(if $(shell [ "$(NATIVE_FLAT_CAR_PX)" -ge 0 ] 2>/dev/null && [ "$(NATIVE_FLAT_CAR_PX)" -le "$(NATIVE_SMALL_CAR_PX)" ] && echo ok),,$(error NATIVE_FLAT_CAR_PX must be a whole number of rows, at most NATIVE_SMALL_CAR_PX))
+ifneq ($(NATIVE_FLAT_CAR_PX),$(NATIVE_FLAT_CAR_DEFAULT))
+ENJ_BASENAME := $(ENJ_BASENAME)-flatcar$(NATIVE_FLAT_CAR_PX)
+endif
+ENJ_CFLAGS += -DNM_FLAT_CAR_PX=$(NATIVE_FLAT_CAR_PX)
 # NATIVE_COURSE (default 0, Beginner): the course the first race starts on, as the slot 501460 (0 Beginner,
 # 1 Expert, 2 Advanced; include/course_assets.h). The course is a run-time choice (code/practice.c
 # nm_practice_course_select, for the front end); this is only its value at boot. Every course's packs are
@@ -1204,3 +1300,29 @@ ifneq ($(NATIVE_STEER_DEADZONE),12)
 ENJ_BASENAME := $(ENJ_BASENAME)-steerdz$(NATIVE_STEER_DEADZONE)
 endif
 ENJ_CFLAGS += -DNM_STEER_CURVE=$(NATIVE_STEER_CURVE) -DNM_STEER_DEADZONE=$(NATIVE_STEER_DEADZONE)
+# The rumble pack (include/rumble.h, code/drive_board.c): the drive board's command stream (include/drive_board.h, the
+# arcade's bytes, always computed: the queue, the race's update and the scenes' fixed bytes) played on the pack of every
+# controller port that has one (purupuru_rumble_raw, until each pack has taken the power; enDjinn's port list). The mapping is
+# ours: a pull (0x5-, 0x6-) a timed jolt, 0x4- a continuous level, 0x1-..0x3- the level 0, 0x0- and 0x7- everything off
+# (the inspector's pause too); the output is the larger of the jolt and the level.
+#   NATIVE_RUMBLE (default 1): 0 removes the player (no pack is driven); the stream stays. ELF suffix -norumble when 0.
+#   NATIVE_RUMBLE_JOLT_TICKS (default 9): the ticks a pull's jolt lasts, 1..255 (9: 150 ms). ELF suffix -joltN when
+#     not 9.
+#   NATIVE_RUMBLE_FREQ (default 26): the pack's vibration frequency (purupuru freq, 4..59 on most packs), 1..255. ELF
+#     suffix -rfreqN when not 26.
+NATIVE_RUMBLE ?= 1
+NATIVE_RUMBLE_JOLT_TICKS ?= 9
+NATIVE_RUMBLE_FREQ ?= 26
+$(if $(filter 0 1,$(NATIVE_RUMBLE)),,$(error NATIVE_RUMBLE must be 0 or 1))
+$(if $(shell [ "$(NATIVE_RUMBLE_JOLT_TICKS)" -ge 1 ] 2>/dev/null && [ "$(NATIVE_RUMBLE_JOLT_TICKS)" -le 255 ] && echo ok),,$(error NATIVE_RUMBLE_JOLT_TICKS must be a whole number 1..255))
+$(if $(shell [ "$(NATIVE_RUMBLE_FREQ)" -ge 1 ] 2>/dev/null && [ "$(NATIVE_RUMBLE_FREQ)" -le 255 ] && echo ok),,$(error NATIVE_RUMBLE_FREQ must be a whole number 1..255))
+ifeq ($(NATIVE_RUMBLE),0)
+ENJ_BASENAME := $(ENJ_BASENAME)-norumble
+endif
+ifneq ($(NATIVE_RUMBLE_JOLT_TICKS),9)
+ENJ_BASENAME := $(ENJ_BASENAME)-jolt$(NATIVE_RUMBLE_JOLT_TICKS)
+endif
+ifneq ($(NATIVE_RUMBLE_FREQ),26)
+ENJ_BASENAME := $(ENJ_BASENAME)-rfreq$(NATIVE_RUMBLE_FREQ)
+endif
+ENJ_CFLAGS += -DNM_RUMBLE=$(NATIVE_RUMBLE) -DNM_RUMBLE_JOLT_TICKS=$(NATIVE_RUMBLE_JOLT_TICKS) -DNM_RUMBLE_FREQ=$(NATIVE_RUMBLE_FREQ)

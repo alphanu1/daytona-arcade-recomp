@@ -77,7 +77,10 @@ int main(void) {
     }
     enj_state_init_defaults();
     /* Bounded3500-triangle stream plus64KiB HUD/list reserve, two TA sets. */
-    enj_state_get()->video.pvr_params.vertex_buf_size=512*1024;
+#ifndef NM_TA_KIB
+#define NM_TA_KIB 512u /* make NATIVE_TA_KIB; model_renderer.c's budget follows it */
+#endif
+    enj_state_get()->video.pvr_params.vertex_buf_size=(int)(NM_TA_KIB*1024u);
     /* Keep all five enDjinn lists and overflow buffers. Object pointer blocks of
      * 16 words (default since 16 October 2026): a tile's list links to an
      * overflow block after 15 entries instead of 7, which the ISP walks

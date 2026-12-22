@@ -32,7 +32,7 @@ typedef struct {
     nm_scenery_cells_t cells;
     /* Entity 0 as the last race left it: the race entry's resets keep what they do not write (nm_player_carried,
      * race_scene.h); the cinematic's and the demo's player updaters write none of that (m2segment, the words the
-     * race reads before writing them: docs/NEXT_LLM_HANDOFF.md, 30 October). */
+     * race reads before writing them: HANDOFF.md, 30 October). */
     nm_player_t player;
 } nm_entity_pool_t;
 

@@ -46,6 +46,24 @@ void nm_render_world_clock_frame(unsigned group,unsigned frame);
  * `model`, the view-space z of `placed`), each face's binding of that luma. Call after nm_render_world_clock_frame. */
 void nm_render_world_clock_light(unsigned group,const float model[12],const float placed[12],const float view[12]);
 int nm_render_enqueue(void);
+#if NM_WORLD_SPANS
+#include "world_spans.h"
+/* Before nm_render_world_attach (make NATIVE_WORLD_SPANS=1, render only): the course's span file
+ * (include/world_spans.h), which the caller keeps until nm_render_release; NULL: none (today's paths). The attach
+ * fails when the file does not fit the world pack. */
+void nm_render_world_spans(nm_ws_pack_t *pack);
+#endif
+#if NM_FAR_DIRECT
+#include "far_direct.h"
+/* After nm_render_world_attach (make NATIVE_FAR_DIRECT=1, render only): the course's far direct file
+ * (include/far_direct.h), which the caller keeps until nm_render_release. Writes its colours and u, v words once.
+ * 0: it does not fit this world (the scene draws the window alone). */
+int nm_render_far_direct_attach(nm_fd_pack_t *pack);
+/* Before nm_render_enqueue_objects, each frame the far blocks should be drawn: the camera's world position, the
+ * cells the window draws (a bit a cell) and the scenery's camera instance (its matrix, focus, viewport and centre are
+ * the far blocks'). A frame without it draws none. */
+void nm_render_far_direct_frame(const float camera[3],const uint32_t window[8],const nm_instance_t *eye,unsigned section); /* section: nm_fd_section of the camera (the scene found it for its far objects) */
+#endif
 /* Borrowed car-part boundaries, count+1 entries. Player is its detail-order
  * ordinal (count means none); opponents share one callback per list. Player
  * precedes opponents; OP/PT use depth testing. Scenery remains per object. */

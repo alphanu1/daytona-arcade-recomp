@@ -17,7 +17,10 @@
  * bits 24..25 frame section, bits 26..28 scene phase.
  * File: "NMSP", version 1, rate Hz, sample count, dropped count, then words.
  * tools/sample_profile_report.py turns it into a report with the ELF. */
-enum { NM_SAMPLE_RATE_HZ=1997, NM_SAMPLE_CAPACITY=480000 };
+#ifndef NM_SAMPLE_SAMPLES
+#define NM_SAMPLE_SAMPLES 480000 /* make NATIVE_SAMPLE_PROFILE_SAMPLES=N (a build whose heap has no 1.9 MB for it) */
+#endif
+enum { NM_SAMPLE_RATE_HZ=1997, NM_SAMPLE_CAPACITY=NM_SAMPLE_SAMPLES };
 enum { NM_SAMPLE_OTHER, NM_SAMPLE_UPDATER, NM_SAMPLE_WAIT, NM_SAMPLE_REGISTRATION };
 enum { NM_SAMPLE_PHASE_OTHER, NM_SAMPLE_PHASE_ROLLING, NM_SAMPLE_PHASE_RACE, NM_SAMPLE_PHASE_FINISH,
        NM_SAMPLE_PHASE_PODIUM, NM_SAMPLE_PHASE_RESULTS, NM_SAMPLE_PHASE_ATTRACT };
